@@ -77,7 +77,10 @@ void loop() {
     t1 = millis();
     
     t = pulseIn(READIN_PIN, HIGH, TIMEOUT);
+    // if wire disconnect, show some light anyway
+    if (t == 0) {t = MIN_PULSE;}
 
+    // t > 120 -> simple noise filter
     if ((t1 - t2 > UPDATE_TIME) && (t > 120)) {
         traw = t;
         t = constrain(t, MIN_PULSE, MAX_PULSE);

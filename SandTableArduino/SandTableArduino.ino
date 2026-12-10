@@ -34,8 +34,10 @@ void setup(){
 
   pinMode(R_ENABLE_PIN, OUTPUT);
   pinMode(PHI_ENABLE_PIN, OUTPUT);
+  pinMode(ANGLE_POS_PIN, OUTPUT);
+
+  pinMode(PHI_SWITCH_PIN, INPUT);
   pinMode(R_SWITCH_PIN, INPUT);
-  pinMode(5, OUTPUT);
 }
 
 void loop(){
