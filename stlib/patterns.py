@@ -47,6 +47,8 @@ class Param:
     step: float = 1
     unit: str = ""
     kind: str = "int"  # "int" or "float"
+    # ((value, label), ...) shows a dropdown instead of a slider
+    choices: tuple = ()
 
     def coerce(self, value):
         """Validate a raw value from the client and convert it."""
@@ -56,6 +58,8 @@ class Param:
             raise ValueError(f"'{self.label}' must be a number") from None
         if not math.isfinite(number):
             raise ValueError(f"'{self.label}' must be a finite number")
+        if self.choices and number not in [v for v, _ in self.choices]:
+            raise ValueError(f"'{self.label}' has no option {number:g}")
         if not self.min <= number <= self.max:
             raise ValueError(
                 f"'{self.label}' must be between {self.min:g} and {self.max:g}")
@@ -66,6 +70,7 @@ class Param:
             "name": self.name, "label": self.label, "default": self.default,
             "min": self.min, "max": self.max, "step": self.step,
             "unit": self.unit, "kind": self.kind,
+            "choices": [{"value": v, "label": t} for v, t in self.choices],
         }
 
 
@@ -156,6 +161,47 @@ class RosePattern(Pattern):
                          num_iterations=values["rotations"])
 
 
+CIRCLE = 0
+SHAPES = ((CIRCLE, "Circle"), (3, "Triangle"), (4, "Square"), (5, "Pentagon"),
+          (6, "Hexagon"), (7, "Heptagon"), (8, "Octagon"), (9, "Nonagon"),
+          (10, "Decagon"), (11, "Hendecagon"), (12, "Dodecagon"))
+
+
+class PolygonPattern(Pattern):
+    """Nested polygons (or circles) that grow while they rotate."""
+    id = "polygon"
+    label = "Polygons"
+    description = "Regular polygons or circles, scaled and turned step by step."
+    params = (
+        Param("sides", "Shape", 4, CIRCLE, 12, choices=SHAPES),
+        Param("r_start", "First radius", 28, 5, R_MAX_MM, 1, "mm"),
+        Param("r_end", "Last radius", 249, 5, R_MAX_MM, 1, "mm"),
+        Param("count", "Number of shapes", 45, 1, 100),
+        Param("turn", "Turn per shape", 9, -45, 45, 1, "°"),
+    )
+
+    def build(self, values, seed=None):
+        sides = values["sides"]
+        # A circle around the center is exact with any point spacing below
+        # 180°, the table only has to rotate.
+        corners = sides or 8
+        # one closed outline at angle 0, traversed clockwise
+        outline = -np.linspace(0, 2 * np.pi, corners + 1)
+
+        radii = np.linspace(values["r_start"], values["r_end"],
+                            values["count"])
+        pts = []
+        for i, radius in enumerate(radii):
+            theta = outline - i * np.radians(values["turn"])
+            pts.append(radius * np.column_stack((np.cos(theta),
+                                                 np.sin(theta))))
+
+        # polygon edges have to be subdivided, otherwise the polar motion
+        # bends them into arcs
+        return PathMaker(np.vstack(pts), eps=1 if sides else None,
+                         rot_angle=0, num_iterations=1)
+
+
 class SvgPattern(Pattern):
     """A drawing from an svg file with a path labelled ``img_path``."""
     params = (
@@ -227,5 +273,6 @@ def load_svg_patterns(images_dir: str | Path) -> None:
 
 
 register(SpiralPattern())
+register(PolygonPattern())
 register(RosePattern())
 register(RandomLinesPattern())

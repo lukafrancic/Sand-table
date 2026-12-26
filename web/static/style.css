@@ -94,6 +94,11 @@ h2 { font-size: 1rem; font-weight: 600; margin-bottom: 12px; }
   border: 1px solid var(--line); border-radius: 6px; font: inherit;
 }
 .param-num .unit { color: var(--muted); font-size: .8rem; min-width: 1.6em; }
+.params select {
+  width: 100%; padding: 7px 8px; font: inherit;
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px;
+}
 .run-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 
 /* ---------- table canvas ---------- */

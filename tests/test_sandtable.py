@@ -56,12 +56,33 @@ def test_param_validation():
 
 
 def test_all_builtin_patterns_build_inside_the_table():
-    for p in [patterns.SpiralPattern(), patterns.RosePattern(),
+    for p in [patterns.SpiralPattern(), patterns.PolygonPattern(),
+              patterns.RosePattern(),
               patterns.RandomLinesPattern()]:
         pm = p.build(p.parse({}), seed=3)
         xy = moves_to_xy(pm.moves())
         assert np.hypot(xy[:, 0], xy[:, 1]).max() < 252, p.id
         assert len(list(pm)) == pm.total_moves
+
+
+@pytest.mark.parametrize("sides", [0, 3, 4, 12])
+def test_polygon_shapes(sides):
+    p = patterns.PolygonPattern()
+    pm = p.build(p.parse({"sides": sides, "count": 1,
+                          "r_start": 100, "r_end": 100}))
+    moves = pm.moves()
+    xy = moves_to_xy(moves, start_r_steps=moves[0, 0])
+    r = np.hypot(xy[:, 0], xy[:, 1])
+    # edges stay straight: closest point to the center is the apothem
+    apothem = 100 * np.cos(np.pi / sides) if sides else 100
+    assert abs(r.min() - apothem) < 0.5 and abs(r.max() - 100) < 0.5
+    # exactly one full clockwise turn, without rounding drift
+    assert abs(moves[:, 1].sum() + 2 * np.pi * ANGLE_STEPS_RAD) <= 1
+
+
+def test_polygon_rejects_two_sides():
+    with pytest.raises(ValueError):
+        patterns.PolygonPattern().parse({"sides": 2})
 
 
 def test_random_lines_seed_is_reproducible():

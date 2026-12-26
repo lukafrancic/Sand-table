@@ -35,6 +35,92 @@ port = "/dev/ttyACM0"
 Env vars `SANDTABLE_MODE` (`serial` / `simulator` / `auto`) and `SANDTABLE_COM`
 override both files, as do `run.py --simulate` and `run.py --com COM4`.
 
+## Daemon setup
+
+We want the RPi to run the web server on each boot, so we set up a daemon.
+The commands below assume the repository is in `/home/pi/Sand-table` and the
+user is `pi`. It needs Python 3.11 or newer.
+
+Create the virtual environment and install the requirements:
+```
+cd /home/pi/Sand-table
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r req.txt
+```
+
+Create a copy of the start script template:
+```
+cp start_script_template.sh start_script.sh
+```
+Edit the path to the working folder if yours is different:
+```
+nano start_script.sh
+```
+Make the script executable so the service can call it:
+```
+chmod +x /home/pi/Sand-table/start_script.sh
+```
+
+Now create the `systemd` service:
+```
+sudo cp sandtable_template.service /etc/systemd/system/sandtable.service
+sudo nano /etc/systemd/system/sandtable.service
+```
+Make sure the username and the paths to the working directory are correct for
+your Pi.
+
+Enable and start the service:
+```
+sudo systemctl daemon-reload
+sudo systemctl enable sandtable.service
+sudo systemctl start sandtable.service
+```
+
+### Restarting and stopping
+
+Restart the service after a software update or a config change:
+```
+sudo systemctl restart sandtable.service
+```
+If you edited the `.service` file itself, run `sudo systemctl daemon-reload`
+before restarting.
+
+Stop the service (it starts again on the next boot):
+```
+sudo systemctl stop sandtable.service
+```
+Stop it from starting on boot:
+```
+sudo systemctl disable sandtable.service
+```
+
+Check the status and follow the logs:
+```
+systemctl status sandtable.service
+journalctl -u sandtable.service -f
+```
+
+## Git updates
+
+To update the scripts from git:
+```
+cd /home/pi/Sand-table
+git pull origin main
+sudo systemctl restart sandtable.service
+```
+If the requirements changed, run `pip install -r req.txt` inside the virtual
+environment before restarting.
+
+If you changed files on the Pi and want to revert them:
+```
+git fetch origin main
+git reset --hard origin/main
+```
+**Warning:** `reset --hard` discards all local changes to tracked files,
+including edits to `config.toml`. Keep machine settings in `config.local.toml`,
+which is not touched.
+
 ## Adding a pattern
 
 Patterns live in `stlib/patterns.py`. A pattern declares its parameters and

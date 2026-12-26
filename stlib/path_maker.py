@@ -152,8 +152,11 @@ class PathMaker:
         self.positions = np.zeros_like(self.pts_polar)
 
         self.positions[:, 0] += self.pts_polar[:, 0]*self.RADIUS_STEPS_MM
-        self.positions[1:, 1] += np.diff(
-            np.unwrap(self.pts_polar[:,1]))*self.ANGLE_STEPS_RAD
+        # round the accumulated angle, then take differences: rounding every
+        # relative move on its own would drift over thousands of moves
+        phi_steps = np.round(
+            np.unwrap(self.pts_polar[:,1])*self.ANGLE_STEPS_RAD)
+        self.positions[1:, 1] += np.diff(phi_steps)
 
         self.positions = self.positions.astype(np.int32)
 

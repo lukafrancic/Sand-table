@@ -218,6 +218,10 @@ function buildParams(p) {
   box.innerHTML = "";
   for (const q of p.params) {
     const row = document.createElement("div");
+    if (q.choices.length) {
+      box.appendChild(buildChoice(row, q));
+      continue;
+    }
     row.innerHTML = `
       <div class="param-top">
         <label for="p-${q.name}-n"></label>
@@ -248,6 +252,21 @@ function buildParams(p) {
     num.oninput = () => { if (num.value !== "") set(Number(num.value)); };
     box.appendChild(row);
   }
+}
+
+function buildChoice(row, q) {
+  row.innerHTML = `
+    <div class="param-top"><label for="p-${q.name}"></label></div>
+    <select id="p-${q.name}"></select>`;
+  row.querySelector("label").textContent = q.label;
+  const select = row.querySelector("select");
+  for (const c of q.choices) select.add(new Option(c.label, c.value));
+  select.value = q.default;
+  select.onchange = () => {
+    state.values[q.name] = Number(select.value);
+    refreshPreview();
+  };
+  return row;
 }
 
 let previewCounter = 0;
