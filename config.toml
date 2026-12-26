@@ -1,0 +1,29 @@
+# Sand table configuration.
+#
+# Anything here can be overridden per machine without touching this file:
+#   - create `config.local.toml` next to it (it is git-ignored) and repeat only
+#     the keys you want to change, or
+#   - set the SANDTABLE_CONFIG env var to point to a different file.
+#
+# Handy env overrides (win over both files):
+#   SANDTABLE_MODE=simulator     SANDTABLE_COM=/dev/ttyACM0
+
+# How the motion controller is reached:
+#   "serial"    - real Arduino on the serial port below (fails if not found)
+#   "simulator" - no hardware, a software table is used instead
+#   "auto"      - try serial, fall back to the simulator if it can't be opened
+mode = "serial"
+
+[serial]
+port = "COM10"          # Windows: "COM10", Raspberry Pi: "/dev/ttyACM0"
+baudrate = 115200
+
+[simulator]
+# 1.0 = same speed as the real table, 5.0 = five times faster.
+time_scale = 5.0
+
+[server]
+host = "0.0.0.0"
+port = 8000
+# Run when the Shutdown button is pressed (never executed in simulator mode).
+shutdown_command = "sudo shutdown -h now"

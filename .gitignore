@@ -5,6 +5,9 @@ stlib/__pycache__/
 
 # Jupyter Notebook
 .ipynb_checkpoints
+dev.ipynb
+dev2.ipynb
+
 
 # Environments
 .venv
@@ -16,3 +19,10 @@ stlib/__pycache__/
 # shell scripts
 start_script.sh
 solar.service
+
+# other
+LEDuino_copy.ino
+/Test
+
+# local machine config overrides
+config.local.toml

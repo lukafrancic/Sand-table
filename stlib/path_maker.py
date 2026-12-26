@@ -1,5 +1,7 @@
 import numpy as np
 
+from .geometry import ANGLE_STEPS_RAD, RADIUS_STEPS_MM
+
 
 def _calc_triag(pt0: tuple, pt1: tuple, pt2: tuple) -> float:
     """
@@ -96,8 +98,8 @@ class PathMaker:
     """
 
     RADIUS_LIMIT_MM = 251 # max allowed r distance in mm
-    RADIUS_STEPS_MM = 81.82 # steps per mm for the radial position
-    ANGLE_STEPS_RAD = 4169.86 # steps per radian of rotation
+    RADIUS_STEPS_MM = RADIUS_STEPS_MM # steps per mm for the radial position
+    ANGLE_STEPS_RAD = ANGLE_STEPS_RAD # steps per radian of rotation
 
     def __init__(self, pts: np.ndarray, eps: float = None, 
                  rot_angle: float = 5, num_iterations: int = 1):
@@ -176,7 +178,28 @@ class PathMaker:
 
     def __iter__(self):
         return self
-    
+
+
+    def moves(self) -> np.ndarray:
+        """
+        All moves this generator yields as an [N, 2] int array, without
+        consuming the generator. Handy for previews and estimates.
+        """
+        n = self.num_iterations
+        parts = []
+        for i in range(n):
+            parts.append(self.positions)
+            if i < n - 1:
+                parts.append(np.array([[self.positions[0, 0], self.rot_steps]]))
+        return np.vstack(parts).astype(np.int64)
+
+
+    @property
+    def total_moves(self) -> int:
+        """Number of moves this generator yields in total."""
+        n = self.num_iterations
+        return self._pts_size * n + max(0, n - 1)
+
 
     def __repr__(self):
         return f"PathMaker object:\n- {self.pts.shape[0]} initial points\n" \
@@ -293,33 +316,37 @@ class SpiralAboutCenter(PathMaker):
     
 
 class RandomLines(PathMaker):
-    RADIUS_LIMIT_MM = 251 # max allowed r distance in mm
-    RADIUS_STEPS_MM = 81.82 # steps per mm for the radial position
-    ANGLE_STEPS_RAD = 4169.86 # steps per radian of rotation
+    """
+    Random walk of straight-ish segments on a square grid of angles.
 
+    :param num_pts: number of segments
+    :param seed: seed for the random generator. The same seed gives the same
+        drawing, which allows previewing exactly what is going to be drawn.
+    """
 
-    def __init__(self, num_pts: int):
+    def __init__(self, num_pts: int, seed: int | None = None):
         self.std_dist = 25
         self.max_num = 3
+        self.rng = np.random.default_rng(seed)
         self.gen_pts(num_pts)
-        super().__init__(None, None, 0, num_pts)
+        super().__init__(None, None, 0, 1)
 
 
     def _get_next_pt(self, prev_pt):
-        angle_offset = np.random.randint(0, 19)
-        pos = np.random.randint(1, self.max_num)*self.std_dist
-        while True:
+        angle_offset = int(self.rng.integers(0, 4))
+        pos = int(self.rng.integers(1, self.max_num))*self.std_dist
+        for _ in range(4):
             angle = angle_offset*np.pi/2
             offset = np.array([pos*np.cos(angle), pos*np.sin(angle)])
             new_pt = prev_pt + offset
 
             R_val = np.sqrt(np.sum(np.pow(new_pt,2)))
-            if R_val > self.RADIUS_LIMIT_MM:
-                angle_offset = (angle_offset + 1) % 4
-            else:
-                break
-        
-        return new_pt
+            if R_val <= self.RADIUS_LIMIT_MM:
+                return new_pt
+            angle_offset = (angle_offset + 1) % 4
+
+        # no direction fits (can't normally happen): head back to the center
+        return prev_pt*0.5
     
 
     def gen_pts(self, num_pts):
@@ -332,6 +359,7 @@ class RandomLines(PathMaker):
             prev_pt = pt_
 
         pts = np.array(pts)
+        self.pts = pts
         r = np.sqrt(pts[:,0]**2 + pts[:,1]**2)
         phi = np.atan2(pts[:,1], pts[:,0]).T
 
@@ -340,6 +368,3 @@ class RandomLines(PathMaker):
 
     def _get_new_pts(self):
         pass
-
-
-    

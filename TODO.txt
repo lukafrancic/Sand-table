@@ -1,0 +1,18 @@
+- [done] config file za COM port (config.toml)
+- setSpeed ne dela
+- clear ne dela -> Should be fixed
+- [done] dodaj Shutdown button
+- dodaj daemone za samodejni zagon podobni kot pri SolarRpi
+- [done] dodaj device ip na website
+- default factory namesto dedovanja pri path makerju
+- [done] popravi ikono za random lines (thumbnails are now drawn from the real path)
+- pri rotirajočem krogu naredi bolj abstraktno -> različne geometrije. 
+    - Dodaj opcijo zvezne transformacije geometrije
+- ledice:
+    - popravi konektor
+    - preveri loop speed
+    - 
+
+uvicorn main:app --host 0.0.0.0 --port 8000
+
+python -m http.server

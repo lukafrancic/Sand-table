@@ -3,52 +3,81 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Select Item</title>
+  <meta name="color-scheme" content="dark" />
+  <title>Sand table</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="container">
-    <div class="main-layout">
-      <div class="left-panel">
-    
-        <h1>Select an Item</h1>
-        <div id="items" class="grid"></div>
-        <div id="params"></div>
-
-        <button onclick="sendData()">Send</button>
-
-        <div>
-          <label>Set speed</label>
-        </div>
-        <div>
-          <input type="range" id="speed-slider" min="0" max="100" step="5"/>
-          <p>Value: <output id="speed-value"></output>%</p>
-        </div>
-        
-        <div class="color-selector">
-          <div>
-            <label>Set color</label>
-          </div>
-          <input type="range" id="R-slider" min="0" max="255" step="5"/>
-          <p>Value: <output id="R-value"></output>%</p>
-          <input type="range" id="G-slider" min="0" max="255" step="5"/>
-          <p>Value: <output id="G-value"></output>%</p>
-          <input type="range" id="B-slider" min="0" max="255" step="5"/>
-          <p>Value: <output id="B-value"></output>%</p>
-          <button onclick="updateColor()">Update</button>
-        </div>
-      </div>
-  
-      <div class="right-panel">
-        <button onclick="home()">Home</button>
-        <button onclick="start()">Start</button>
-        <button onclick="stop()">Stop</button>
-        <button onclick="clearQueue()">Clear</button>
-        <button onclick="shutdownDevice()">Shutdown</button>
-      </div>
+  <header class="topbar">
+    <h1>Sand table</h1>
+    <div class="pills">
+      <span id="pill-mode" class="pill" title="Controller">connecting…</span>
+      <span id="pill-state" class="pill" title="Table state">–</span>
     </div>
+  </header>
 
-  </div>
-  <script src="/static/script.js"></script>
+  <main class="layout">
+    <section class="col-main">
+      <div class="card">
+        <h2>Patterns</h2>
+        <div id="gallery" class="gallery" role="listbox" aria-label="Patterns"></div>
+      </div>
+
+      <div class="card" id="settings" hidden>
+        <div class="settings-head">
+          <div>
+            <h2 id="sel-title"></h2>
+            <p id="sel-desc" class="muted"></p>
+          </div>
+          <button id="btn-shuffle" class="ghost" hidden>↻ Shuffle</button>
+        </div>
+        <div id="params" class="params"></div>
+        <div class="run-row">
+          <p id="estimate" class="muted" aria-live="polite"></p>
+          <button id="btn-run" class="primary">Draw this</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="col-side">
+      <div class="card table-card">
+        <canvas id="table" aria-label="Table view"></canvas>
+        <div class="legend">
+          <span><i class="sw sw-preview"></i>Selected pattern</span>
+          <span id="legend-trail" hidden><i class="sw sw-trail"></i>Drawn</span>
+          <button id="btn-smooth" class="ghost small" hidden>Smooth sand</button>
+        </div>
+        <p id="position" class="muted mono" hidden></p>
+      </div>
+
+      <div class="card">
+        <h2>Control</h2>
+        <div class="btn-grid">
+          <button data-action="home">⌂ Home</button>
+          <button data-action="start" id="btn-start">▶ Start</button>
+          <button data-action="stop">❚❚ Pause</button>
+          <button data-action="clear" class="warn">✕ Stop &amp; clear</button>
+        </div>
+        <label class="field" for="speed">
+          <span>Speed</span>
+          <output id="speed-out">100 %</output>
+        </label>
+        <input type="range" id="speed" min="5" max="100" step="5" value="100">
+      </div>
+
+      <div class="card">
+        <h2>Queue</h2>
+        <ul id="queue" class="queue"><li class="muted">Nothing queued</li></ul>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <span id="device" class="muted mono"></span>
+    <button id="btn-shutdown" class="danger small">⏻ Shutdown</button>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/static/app.js"></script>
 </body>
 </html>

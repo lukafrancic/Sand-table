@@ -1,9 +1,11 @@
-import serial
+import logging
 import time
 from queue import Queue
 from enum import Enum, auto
 import threading
 from typing import TypedDict
+
+log = logging.getLogger(__name__)
 
 
 class MsgType(Enum):
@@ -35,17 +37,24 @@ class SendPacket(TypedDict):
 
 
 class SerialCOM:
+    SIMULATED = False
     BAUDRATE = 115200
     LOOP_SLEEP_TIME = 0.05 # s
     HEADER = MsgType.headerA.value + MsgType.headerB.value
     BUFF_FULL_TIMEOUT = 1
     MAX_SPEED = 1000 # steps per sec
 
-    def __init__(self, COM: str):
+    def __init__(self, COM: str, baudrate: int = BAUDRATE):
         try:
-            self._serial = serial.Serial(COM, baudrate=self.BAUDRATE, timeout=2)
-        except:
-            raise ConnectionError(f"Failed to open serial port: {COM}")
+            import serial  # imported here so the simulator works without it
+        except ImportError as e:
+            raise ConnectionError("pyserial is not installed") from e
+
+        self._port_name = COM
+        try:
+            self._serial = serial.Serial(COM, baudrate=baudrate, timeout=2)
+        except Exception as e:
+            raise ConnectionError(f"Failed to open serial port {COM}: {e}") from e
         self._serial.flush()
         # wait a bit to establish COM
         time.sleep(1)
@@ -61,6 +70,10 @@ class SerialCOM:
         self._cur_pos = None
         self._last_pos_time = time.monotonic()
         self._clear_pos_queue = False
+        # the firmware doesn't report these, so we track what we last told it
+        self._cmd_running = False
+        self._cmd_homed = False
+        self._speed_pct = 100
 
 
     def _add_item(self, msg: bytes):
@@ -69,13 +82,15 @@ class SerialCOM:
         self._msg_queue.put(packet)
         
 
-    def send_pos(self, pos: list[int, int]) -> None:
+    def send_pos(self, pos: list[int, int], timeout: float | None = 20) -> None:
         """
         Adds the new position to a queue. The main loop handles the msg
         transaction.
 
         :param pos: list of [r, phi] as position in steps. R and Phi must be
             as int32!
+        :param timeout: how long to wait for a free slot in the queue. Raises
+            queue.Full when it runs out.
 
         """
         if len(pos) != 2:
@@ -91,8 +106,7 @@ class SerialCOM:
 
         msg = self.HEADER + MsgType.position.value + pos_r + pos_phi
 
-        print(f"Added to queue {msg}")
-        self._pos_queue.put(msg, block=True, timeout=20)
+        self._pos_queue.put(msg, block=True, timeout=timeout)
 
 
     def update_speed(self, speed: int) -> None:
@@ -104,12 +118,13 @@ class SerialCOM:
         :param speed: speed is defined as steps per second as a uint16
         """
 
-        if not isinstance(speed, int):
+        if not isinstance(speed, int) or isinstance(speed, bool):
             raise TypeError(f"Speed must be an int not {type(speed)}!")
         
-        if speed <= 0 and speed >= 100:
-            raise ValueError("Speed must be from 0 to 100% of max speed")
+        if not 0 < speed <= 100:
+            raise ValueError("Speed must be from 1 to 100% of max speed")
         
+        self._speed_pct = speed
         speed = int(self.MAX_SPEED*speed/100)
         val = speed.to_bytes(2, "big", signed=False)
 
@@ -124,6 +139,9 @@ class SerialCOM:
         """
         msg = self.HEADER + MsgType.home.value
         self._add_item(msg)
+        # the firmware drops its buffer when homing, so do we
+        self._clear_pos_queue = True
+        self._cmd_homed = True
 
     
     def is_homed(self) -> bool:
@@ -142,6 +160,7 @@ class SerialCOM:
         """
         msg = self.HEADER + MsgType.stop.value
         self._add_item(msg)
+        self._cmd_running = False
 
         if clear:
             msg = self.HEADER + MsgType.clear.value
@@ -155,6 +174,7 @@ class SerialCOM:
         """
         msg = self.HEADER + MsgType.start.value
         self._add_item(msg)
+        self._cmd_running = True
 
 
     def _loop(self) -> None:
@@ -170,10 +190,9 @@ class SerialCOM:
         
         if self._serial.in_waiting > 0:
             rec = self._serial.read_all()
-            print("Ignoring all available msgs at startup:")
-            print(f"\t{rec}\n")
+            log.info("Ignoring msgs available at startup: %r", rec)
 
-        print("Starting the loop")
+        log.debug("Starting the loop")
         while self._event.is_set():
             self._serial_send_postion()
             self._serial_send_msg()
@@ -198,32 +217,32 @@ class SerialCOM:
         else:
             self._cur_pos = self._pos_queue.get()
 
-        print(f"Sending msg: {self._cur_pos}")
+        log.debug("Sending msg: %r", self._cur_pos)
         self._serial.write(self._cur_pos)
 
         ret = self._serial.read_until(self.HEADER, size=2)
         if not ret:
-            print("Response pos timed out!")
+            log.debug("Response pos timed out!")
             return
 
         msg = self._serial.read(1)
         if not msg:
-            print("Response pos timed out!")
+            log.debug("Response pos timed out!")
             return
         
         match msg:
             case MsgType.confirmRec.value:
                 self._active_pos = False
                 self._pos_queue.task_done()
-                # print(f"Msg confirmed {msg}")
+                # log.debug("Msg confirmed %r", msg)
             case MsgType.failedRec.value:
-                # print("Pos was denied")
+                # log.debug("Pos was denied")
                 self._active_pos = True
             case MsgType.bufferFull.value:
-                # print("Buffer is full -> resend msg")
+                # log.debug("Buffer is full -> resend msg")
                 self._active_pos = True
             case _:
-                print(f"Received unexpected return pos msg {msg}")
+                log.warning("Received unexpected return pos msg %r", msg)
                 #TODO kaj res naredit v tem primeru?
                 self._pos_queue.task_done()
 
@@ -235,42 +254,65 @@ class SerialCOM:
             return
         
         item = self._msg_queue.get()
-        print(f"Sending msg: {item['msg_arr']}")
+        log.debug("Sending msg: %r", item["msg_arr"])
         self._serial.write(item["msg_arr"])
 
         ret = self._serial.read_until(self.HEADER, size=2)
         if not ret:
-            print("Response msg time out")
+            log.debug("Response msg time out")
             return
         msg = self._serial.read(1)
         if not msg:
-            print("Reponse msg timed out!")
+            log.debug("Reponse msg timed out!")
+            self._msg_queue.task_done()
+            return
 
         match msg:
             case MsgType.confirmRec.value:
-                print(f"Msg confirmed {msg}")
+                log.debug("Msg confirmed %r", msg)
                 self._msg_queue.task_done()
                 return
             case MsgType.failedRec.value:
-                print("Msg was denied")
+                log.debug("Msg was denied")
                 #TODO send a retry msg?
                 self._msg_queue.task_done()
                 return
             case MsgType.sendRBuffSize.value:
                 ret = self._serial.read(1)
                 if not ret:
-                    print("Failed to receive buff size")
-                self._buffsize = int.from_bytes(ret)
+                    log.debug("Failed to receive buff size")
+                self._buffsize = int.from_bytes(ret, "big")
                 self._msg_queue.task_done()
                 return
             case _:
-                print(f"Received unexpected return msg {msg}")
+                log.warning("Received unexpected return msg %r", msg)
                 self._msg_queue.task_done()
+
+
+    def snapshot(self) -> dict:
+        """Status as far as it is known. The firmware reports no position."""
+        return {
+            "simulated": False,
+            "running": self._cmd_running,
+            "homed": self._cmd_homed,
+            "homing": False,
+            "moving": None,
+            "speed": self._speed_pct,
+            "queue_depth": self._pos_queue.qsize(),
+            "position": None,
+        }
+
+    def info(self) -> str:
+        return f"Serial {self._port_name}"
+
+    def close(self):
+        self.stop_com()
+        self._serial.close()
 
 
     def begin_com(self):
         if self._is_running:
-            print("The loop is already started")
+            log.debug("The loop is already started")
             return
         
         self._thread = threading.Thread(target=self._loop)
@@ -282,7 +324,7 @@ class SerialCOM:
     
     def stop_com(self):
         if not self._is_running:
-            print("The loop is not active")
+            log.debug("The loop is not active")
             return
         
         self._event.clear()

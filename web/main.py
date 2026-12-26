@@ -1,91 +1,226 @@
-import os
+"""
+Sand table web server.
+
+Run with ``python run.py`` from the repository root (or, as before,
+``uvicorn main:app`` from this folder). Which controller is used - real
+Arduino or simulator - comes from config.toml, see ``stlib/config.py``.
+"""
+import logging
+import shlex
+import socket
+import subprocess
 import sys
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request, Form
-from fastapi.responses import HTMLResponse
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from constants import EngineSubmission, ButtonPress, UpdateSpeed
-from utils import load_json
 import stlib as st
-import numpy as np
+from stlib import patterns
+from stlib.geometry import moves_to_xy
+
+STATIC = Path(__file__).resolve().parent / "static"
+PREVIEW_POINTS = 700
+log = logging.getLogger("sandtable")
 
 
-id_map = load_json()
-app = FastAPI()
-
-worker = st.Worker(COM="COM10")
-worker.start_worker()
-worker.start()
-worker.home()
-
-# Serve static files (HTML, CSS, JS, and images)
-app.mount("/static", StaticFiles(directory="static"), name="static")
+def get_ip() -> str | None:
+    """The address other devices on the network can reach this one at."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))  # no packet is actually sent
+            return s.getsockname()[0]
+    except OSError:
+        return None
 
 
-@app.get("/", response_class=HTMLResponse)
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    cfg = st.load_config()
+    patterns.load_svg_patterns(STATIC / "images")
+
+    com = st.create_com(cfg)
+    worker = st.Worker(com)
+    worker.start_worker()
+    worker.start()
+    worker.home()
+
+    app.state.cfg = cfg
+    app.state.worker = worker
+    app.state.preview_cache = {}
+    log.info("Sand table ready: %s", com.info())
+    try:
+        yield
+    finally:
+        worker.stop(clear=True)
+        worker.end_workers()
+        close = getattr(com, "close", None)
+        if close:
+            close()
+
+
+app = FastAPI(title="Sand table", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+class PatternRequest(BaseModel):
+    params: dict = Field(default_factory=dict)
+    seed: int | None = None
+
+
+class ControlRequest(BaseModel):
+    action: str
+
+
+class SpeedRequest(BaseModel):
+    speed: int = Field(ge=1, le=100)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _worker() -> st.Worker:
+    return app.state.worker
+
+
+def _pattern(pattern_id: str) -> patterns.Pattern:
+    try:
+        return patterns.get_pattern(pattern_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0]))
+
+
+def _build(pattern: patterns.Pattern, req: PatternRequest) -> st.PathMaker:
+    """Validate the request and create the PathMaker, mapping errors to 422."""
+    try:
+        values = pattern.parse(req.params)
+        return pattern.build(values, seed=req.seed)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(422, str(e))
+
+
+def _preview(pattern: patterns.Pattern, req: PatternRequest) -> dict:
+    pm = _build(pattern, req)
+    moves = pm.moves()
+    xy = moves_to_xy(moves, max_points=PREVIEW_POINTS)
+    return {
+        "points": [[round(x, 1), round(y, 1)] for x, y in xy],
+        "moves": int(len(moves)),
+        "seconds": _worker().estimate_seconds(pm),
+        "speed": _worker().com.snapshot()["speed"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+@app.get("/", include_in_schema=False)
 async def index():
-    with open("static/index.html") as f:
-        return HTMLResponse(f.read())
+    return FileResponse(STATIC / "index.html")
 
 
-@app.post("/submit")
-async def submit(data: EngineSubmission):
-    
-    match data.engine:
-        case "PathMaker":
-            print(f"Got pathmaker: rot->{data.rotate}° n->{data.rotations}")
-            name = id_map[data.item_id]
-            fname = f"static/images/{name}/source.svg"
-            pts = st.get_pts_from_svg(fname)
-            pts = np.array(pts)
-            pm = st.PathMaker(pts, eps=1, rot_angle=data.rotate, 
-                         num_iterations=data.rotations)
-            worker.add_PathMaker(pm)
-
-        case "SpiralAboutCenter":
-            print(f"Got spiral: n->{data.rotations} r0->{data.r0} r1->{data.r1}")
-            pm = st.SpiralAboutCenter(r0 = data.r0, r1 = data.r1, 
-                                      num_revolutions = data.rotations)
-            worker.add_PathMaker(pm)
-
-        case "RandomLines":
-            pm = st.RandomLines(num_pts=data.num_pts)
-            worker.add_PathMaker(pm)
-
-        case _:
-            print(f"Received unexpected engine {data.engine}")
+# ---------------------------------------------------------------------------
+# API
+# ---------------------------------------------------------------------------
+@app.get("/api/status")
+def status(request: Request, trail_since: int | None = None,
+           trail_epoch: int | None = None):
+    """
+    Table status. In simulator mode, passing ``trail_since`` (the number of
+    trail points the page already holds) also returns the newly drawn points.
+    """
+    data = _worker().status()
+    com = _worker().com
+    data["device"] = {"info": com.info(), "ip": get_ip(),
+                      "port": request.url.port or 80}
+    if trail_since is not None and hasattr(com, "trail_since"):
+        data["trail"] = com.trail_since(trail_since, trail_epoch)
+    return data
 
 
-@app.post("/button")
-async def button_press(data: ButtonPress):
-    match data.task:
+@app.get("/api/patterns")
+def list_patterns():
+    return [p.to_dict() for p in patterns.all_patterns()]
+
+
+@app.get("/api/patterns/{pattern_id}/preview")
+def preview_defaults(pattern_id: str):
+    """Preview with default parameters (cached, used for the thumbnails)."""
+    cache = app.state.preview_cache
+    if pattern_id not in cache:
+        cache[pattern_id] = _preview(_pattern(pattern_id),
+                                     PatternRequest(seed=1))
+    return cache[pattern_id]
+
+
+@app.post("/api/patterns/{pattern_id}/preview")
+def preview(pattern_id: str, req: PatternRequest):
+    return _preview(_pattern(pattern_id), req)
+
+
+@app.post("/api/patterns/{pattern_id}/run")
+def run_pattern(pattern_id: str, req: PatternRequest):
+    pattern = _pattern(pattern_id)
+    pm = _build(pattern, req)
+    job = _worker().add_PathMaker(pm, name=pattern.label)
+    return job.to_dict()
+
+
+@app.post("/api/control")
+def control(req: ControlRequest):
+    worker = _worker()
+    match req.action:
         case "home":
-            # print("home")
             worker.home()
         case "start":
-            # print("start")
             worker.start()
         case "stop":
-            # print("stop")
             worker.stop()
         case "clear":
-            # print("clear")
             worker.stop(clear=True)
+        case "reset_trail":
+            if not hasattr(worker.com, "reset_trail"):
+                raise HTTPException(400, "Only available in simulator mode")
+            worker.com.reset_trail()
         case "shutdown":
-            worker.stop(clear=True)
-            worker.end_workers()
-            try:
-                os.system("sudo shudown -h now")
-            except Exception as err:
-                print(f"Failed to shutdown device\n{err}")
-
+            return _shutdown()
         case _:
-            print(f"Received unexpected {data.task}")
+            raise HTTPException(400, f"Unknown action '{req.action}'")
+    return {"ok": True}
 
 
-@app.post("/speed")
-async def update_speed(data: UpdateSpeed):
-    val = data.speed
-    worker.update_speed(val)
+@app.post("/api/speed")
+def set_speed(req: SpeedRequest):
+    _worker().update_speed(req.speed)
+    return {"ok": True, "speed": req.speed}
+
+
+def _shutdown() -> dict:
+    worker = _worker()
+    worker.stop(clear=True)
+    if worker.com.SIMULATED:
+        return {"ok": True, "executed": False,
+                "detail": "Simulator mode: the device was not shut down."}
+
+    cmd = app.state.cfg.server.shutdown_command
+
+    def run():
+        # give the HTTP response time to get out first
+        threading.Event().wait(1.0)
+        try:
+            subprocess.run(shlex.split(cmd), check=True)
+        except Exception:
+            log.exception("Failed to shutdown device")
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "executed": True, "detail": "Shutting down..."}
