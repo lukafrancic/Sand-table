@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import stlib as st
-from stlib import leds, patterns
+from stlib import drawings, leds, patterns, shapes
 from stlib.config import load_config
-from stlib.geometry import ANGLE_STEPS_RAD, RADIUS_STEPS_MM, moves_to_xy
+from stlib.geometry import ANGLE_STEPS_RAD, RADIUS_STEPS_MM, moves_to_xy, thin_polyline
 
 
 # ----------------------------------------------------------------- config
@@ -55,17 +55,83 @@ def test_param_validation():
         sp.parse({"r1": "abc"})
 
 
-def test_all_builtin_patterns_build_inside_the_table():
-    for p in [patterns.SpiralPattern(), patterns.PolygonPattern(),
-              patterns.RosePattern(),
-              patterns.RandomLinesPattern()]:
-        pm = p.build(p.parse({}), seed=3)
-        xy = moves_to_xy(pm.moves())
-        assert np.hypot(xy[:, 0], xy[:, 1]).max() < 252, p.id
-        assert len(list(pm)) == pm.total_moves
+BUILTIN = [p.id for p in patterns.all_patterns()
+           if p.source == "parametric"]
 
 
-@pytest.mark.parametrize("sides", [0, 3, 4, 12])
+def _xy(pm):
+    moves = pm.moves()
+    return moves_to_xy(moves, start_r_steps=moves[0, 0])
+
+
+@pytest.mark.parametrize("pattern_id", BUILTIN)
+def test_builtin_pattern_builds_inside_the_table(pattern_id):
+    p = patterns.get_pattern(pattern_id)
+    pm = p.build(p.parse({}), seed=3)
+    xy = _xy(pm)
+    assert np.hypot(xy[:, 0], xy[:, 1]).max() < 251
+    assert len(list(pm)) == pm.total_moves
+
+
+@pytest.mark.parametrize("pattern_id", BUILTIN)
+@pytest.mark.parametrize("end", ["min", "max"])
+def test_extreme_settings_work_or_explain(pattern_id, end):
+    """Every slider at one end: a valid path or a readable ValueError."""
+    p = patterns.get_pattern(pattern_id)
+    for param in p.params:
+        values = p.defaults()
+        values[param.name] = getattr(param, end)
+        try:
+            pm = p.build(p.parse(values), seed=1)
+        except ValueError as e:
+            assert "must" in str(e) or "too" in str(e)
+            continue
+        assert pm.total_moves > 0
+
+
+@pytest.mark.parametrize("pattern_id", ["maze", "perlin"])
+def test_seed_is_reproducible(pattern_id):
+    p = patterns.get_pattern(pattern_id)
+    a, b, c = (p.build(p.parse({}), seed=n).moves() for n in (7, 7, 8))
+    assert np.array_equal(a, b) and not np.array_equal(a, c)
+
+
+@pytest.mark.parametrize("winding", [0, 0.5, 1])
+def test_maze_is_one_loop_without_crossings(winding):
+    width = 16
+    path = shapes.maze_loop(width, 240, winding, np.random.default_rng(2))
+    assert np.array_equal(path[0], path[-1])
+    # only grid steps between grid points, and none visited twice, so the
+    # line cannot cross or retrace itself
+    assert np.allclose(np.abs(np.diff(path, axis=0)).sum(axis=1), width)
+    assert len({tuple(p) for p in path[:-1]}) == len(path) - 1
+    assert len(path) > 300
+    assert np.hypot(*path[0]) < width       # starts next to the center
+
+
+def test_sunflower_tour_visits_every_circle_once():
+    pts = np.random.default_rng(0).uniform(-100, 100, (60, 2))
+    order = shapes._short_tour(pts)
+    assert order[0] == 0 and sorted(order) == list(range(60))
+
+
+def test_densify_keeps_the_line():
+    out = shapes.densify(np.array([[0, 0], [12, 0], [12, 3]]), max_seg=5)
+    assert np.allclose(out, [[0, 0], [4, 0], [8, 0], [12, 0], [12, 3]])
+
+
+def test_star_and_polygon_outlines_have_straight_edges():
+    for outline, n in ((shapes.star(5, 0.4), 10), (shapes.polygon(4), 4)):
+        corners = -2 * np.pi * np.arange(2) / n
+        mid = corners.mean()
+        ends = outline(corners)[:, None] * np.column_stack(
+            (np.cos(corners), np.sin(corners)))
+        point = outline(mid) * np.array([np.cos(mid), np.sin(mid)])
+        u, v = ends[1] - ends[0], point - ends[0]
+        assert abs(u[0] * v[1] - u[1] * v[0]) < 1e-9
+
+
+@pytest.mark.parametrize("sides", [3, 4, 8])
 def test_polygon_shapes(sides):
     p = patterns.PolygonPattern()
     pm = p.build(p.parse({"sides": sides, "count": 1,
@@ -74,22 +140,44 @@ def test_polygon_shapes(sides):
     xy = moves_to_xy(moves, start_r_steps=moves[0, 0])
     r = np.hypot(xy[:, 0], xy[:, 1])
     # edges stay straight: closest point to the center is the apothem
-    apothem = 100 * np.cos(np.pi / sides) if sides else 100
+    apothem = 100 * np.cos(np.pi / sides)
     assert abs(r.min() - apothem) < 0.5 and abs(r.max() - 100) < 0.5
     # exactly one full clockwise turn, without rounding drift
     assert abs(moves[:, 1].sum() + 2 * np.pi * ANGLE_STEPS_RAD) <= 1
 
 
-def test_polygon_rejects_two_sides():
+@pytest.mark.parametrize("sides", [0, 2, 9])
+def test_polygon_rejects_other_shapes(sides):
     with pytest.raises(ValueError):
-        patterns.PolygonPattern().parse({"sides": 2})
+        patterns.PolygonPattern().parse({"sides": sides})
 
 
-def test_random_lines_seed_is_reproducible():
-    a = st.RandomLines(15, seed=7).moves()
-    b = st.RandomLines(15, seed=7).moves()
-    c = st.RandomLines(15, seed=8).moves()
-    assert np.array_equal(a, b) and not np.array_equal(a, c)
+def test_circle_is_offset_from_the_center():
+    p = patterns.CirclePattern()
+    pm = p.build(p.parse({"offset": 75, "r_start": 150, "r_end": 150,
+                          "count": 1}))
+    moves = pm.moves()
+    xy = moves_to_xy(moves, start_r_steps=moves[0, 0])
+    r = np.hypot(xy[:, 0] - 75, xy[:, 1])
+    assert abs(r.min() - 150) < 0.5 and abs(r.max() - 150) < 0.5
+
+
+def test_circle_must_stay_on_the_table():
+    p = patterns.CirclePattern()
+    with pytest.raises(ValueError):
+        p.build(p.parse({"offset": 150, "r_end": 150}))
+    # through the table center is allowed
+    p.build(p.parse({"offset": 100, "r_start": 100, "r_end": 100}))
+
+
+def test_thinning_keeps_corners():
+    line = np.linspace(0, 10, 101)
+    xy = np.vstack((np.column_stack((line, 0 * line)),
+                    np.column_stack((0 * line[1:] + 10, line[1:]))))
+    out = thin_polyline(xy, min_dist=3)
+    assert len(out) < 12
+    assert any(np.allclose(p, (10, 0)) for p in out)
+    assert np.allclose(out[0], xy[0]) and np.allclose(out[-1], xy[-1])
 
 
 def test_moves_matches_iteration():
@@ -103,9 +191,9 @@ def test_moves_matches_iteration():
 def test_svg_patterns_load():
     patterns.load_svg_patterns(ROOT / "web" / "static" / "images")
     ids = {p.id for p in patterns.all_patterns()}
-    assert {"blade", "infinity", "krog"} <= ids
-    p = patterns.get_pattern("krog")
-    assert p.build(p.parse({"rotations": 2})).total_moves > 0
+    assert {"infinity", "sovica", "zajcek"} <= ids
+    p = patterns.get_pattern("sovica")
+    assert p.build(p.parse({"count": 2})).total_moves > 0
 
 
 # -------------------------------------------------------------- simulator
@@ -138,7 +226,8 @@ def test_clear_cancels_running_job():
     w.start_worker()
     try:
         w.start()
-        w.add_PathMaker(st.RandomLines(100, seed=1), "lines")
+        maze = patterns.get_pattern("maze")
+        w.add_PathMaker(maze.build(maze.defaults(), seed=1), "maze")
         time.sleep(0.3)
         assert w.status()["busy"]
         w.stop(clear=True)
@@ -296,7 +385,8 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("SANDTABLE_MODE", "simulator")
     cfg = tmp_path / "config.toml"          # keep the real LED settings safe
     cfg.write_text('[leds]\ndriver = "sim"\nsettings_file = %r\n'
-                   % str(tmp_path / "led.json"))
+                   '[server]\ndrawings_dir = %r\n'
+                   % (str(tmp_path / "led.json"), str(tmp_path / "drawings")))
     monkeypatch.setenv("SANDTABLE_CONFIG", str(cfg))
     sys.path.insert(0, str(ROOT / "web"))
     import main
@@ -307,7 +397,7 @@ def client(monkeypatch, tmp_path):
 def test_api_flow(client):
     pats = client.get("/api/patterns").json()
     ids = [p["id"] for p in pats]
-    assert "spiral" in ids and "krog" in ids
+    assert "spiral" in ids and "circle" in ids
 
     st_ = client.get("/api/status?trail_since=0").json()
     assert st_["simulated"] is True and "trail" in st_
@@ -343,6 +433,58 @@ def test_led_api(client):
     status = client.get("/api/status").json()
     assert status["led"]["mode"] == "track"
     assert len(status["led"]["frame"]) == 273 * 6
+
+
+def test_drawing_is_saved_loaded_and_deleted(client, tmp_path):
+    pts = [[0, 100], [50, 100], [50, 20]]
+    r = client.post("/api/drawings", json={"name": "<My> & shape", "points": pts})
+    assert r.status_code == 200
+    made = r.json()
+    assert made["deletable"] and made["source"] == "image"
+    assert len(list((tmp_path / "drawings").glob("*.svg"))) == 1
+
+    drawings.load(tmp_path / "drawings")                  # as after a restart
+    p = patterns.get_pattern(made["id"])
+    assert p.label == "<My> & shape"
+    pm = p.build(p.parse({}))
+    # upright after homing: the first point is at 90 degrees
+    assert pm.moves()[0, 1] == round(np.pi / 2 * ANGLE_STEPS_RAD)
+    assert pm.moves()[0, 0] == pytest.approx(100 * RADIUS_STEPS_MM, abs=1)
+
+    assert client.delete("/api/drawings/" + made["id"]).status_code == 200
+    assert not list((tmp_path / "drawings").glob("*.svg"))
+    assert client.delete("/api/drawings/" + made["id"]).status_code == 404
+
+
+def test_drawing_files_are_named_after_the_drawing(tmp_path):
+    pts = [[0, 10], [20, 30]]
+    made = [drawings.save(tmp_path, n, pts)
+            for n in ("Zajček 2!", "Zajček 2!", "★")]
+    assert [m.svg_file.name for m in made] == [
+        "user_zajcek_2.svg", "user_zajcek_2_2.svg", "user_drawing.svg"]
+    for m in made:
+        patterns.unregister(m.id)
+
+
+def test_svg_drawings_can_be_scaled():
+    patterns.load_svg_patterns(ROOT / "web" / "static" / "images")
+    p = patterns.get_pattern("sovica")
+    reach = lambda size: p.build(p.parse(
+        {"first": size, "last": size})).moves()[:, 0].max()
+    assert reach(50) == pytest.approx(reach(100) / 2, rel=0.02)
+
+
+def test_shipped_patterns_cannot_be_deleted(client):
+    for pattern_id in ("sovica", "spiral"):
+        assert client.delete("/api/drawings/" + pattern_id).status_code == 403
+    assert (ROOT / "web/static/images/sovica/source.svg").exists()
+
+
+@pytest.mark.parametrize("points", [[], [[0, 0]], [[0, 0], [999, 0]],
+                                    [[0, 0], ["a", 1]], [[0, 0, 0], [1, 1, 1]]])
+def test_bad_drawings_are_rejected(client, points):
+    r = client.post("/api/drawings", json={"name": "x", "points": points})
+    assert r.status_code == 422
 
 
 def test_index_served(client):

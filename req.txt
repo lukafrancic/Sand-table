@@ -1,7 +1,7 @@
 numpy
 pyserial
 spidev; sys_platform == "linux"
-fastapi["standard"]
+fastapi[standard]
 
 # for testing
 pytest

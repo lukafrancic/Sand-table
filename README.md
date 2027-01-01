@@ -143,6 +143,7 @@ One time setup on the Pi:
 
 ```
 sudo raspi-config nonint do_spi 0     # enable SPI, then reboot
+sudo apt update && sudo apt install -y python3-dev build-essential   # needed to build spidev
 pip install -r req.txt
 ```
 

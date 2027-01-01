@@ -27,3 +27,4 @@ LEDuino_copy.ino
 # local machine config overrides
 config.local.toml
 led_settings.json
+user_patterns/

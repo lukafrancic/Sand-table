@@ -20,6 +20,11 @@
     <section class="col-main">
       <div class="card">
         <h2>Patterns</h2>
+        <div class="tabs" role="tablist">
+          <button role="tab" data-tab="parametric">Parametric</button>
+          <button role="tab" data-tab="image">Drawings</button>
+          <button id="btn-new" class="ghost small" hidden>✎ Draw new</button>
+        </div>
         <div id="gallery" class="gallery" role="listbox" aria-label="Patterns"></div>
       </div>
 
@@ -30,11 +35,15 @@
             <p id="sel-desc" class="muted"></p>
           </div>
           <button id="btn-shuffle" class="ghost" hidden>↻ Shuffle</button>
+          <button id="btn-delete" class="danger small" hidden>Delete</button>
         </div>
         <div id="params" class="params"></div>
         <div class="run-row">
           <p id="estimate" class="muted" aria-live="polite"></p>
-          <button id="btn-run" class="primary">Draw this</button>
+          <div class="run-buttons">
+            <button id="btn-preview">Preview</button>
+            <button id="btn-run" class="primary">Draw this</button>
+          </div>
         </div>
       </div>
     </section>
@@ -43,7 +52,7 @@
       <div class="card table-card">
         <canvas id="table" aria-label="Table view"></canvas>
         <div class="legend">
-          <span><i class="sw sw-preview"></i>Selected pattern</span>
+          <span><i class="sw sw-preview"></i>Preview</span>
           <span id="legend-trail" hidden><i class="sw sw-trail"></i>Drawn</span>
           <button id="btn-smooth" class="ghost small" hidden>Smooth sand</button>
         </div>
@@ -124,7 +133,27 @@
     <button id="btn-shutdown" class="danger small">Shutdown</button>
   </footer>
 
+  <dialog id="draw-dialog" aria-label="Draw a pattern">
+    <canvas id="pad"></canvas>
+    <label class="field"><span>Smoothing</span><output id="smooth-out"></output></label>
+    <input type="range" id="draw-smooth" min="0" max="30" value="8" aria-label="Smoothing">
+    <label class="field"><span>Symmetry</span><output id="sym-out"></output></label>
+    <input type="range" id="draw-sym" min="1" max="12" value="1" aria-label="Symmetry">
+    <label class="check"><input type="checkbox" id="draw-mirror"> Mirror</label>
+    <div class="draw-row">
+      <button id="btn-undo">Undo</button>
+      <button id="btn-wipe">Clear</button>
+      <input type="text" id="draw-name" maxlength="40" placeholder="Name" aria-label="Name">
+    </div>
+    <div class="draw-row end">
+      <button id="btn-cancel">Cancel</button>
+      <button id="btn-save" class="primary">Save</button>
+    </div>
+    <p id="draw-error" class="warning" aria-live="polite"></p>
+  </dialog>
+
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script src="/static/app.js"></script>
+  <script src="/static/draw.js"></script>
 </body>
 </html>

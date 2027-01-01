@@ -32,6 +32,7 @@ class ServerConfig:
     host: str = "0.0.0.0"
     port: int = 8000
     shutdown_command: str = "sudo shutdown -h now"
+    drawings_dir: str = "user_patterns"
 
 
 @dataclass

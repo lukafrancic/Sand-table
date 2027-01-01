@@ -23,11 +23,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import stlib as st
-from stlib import leds, patterns
-from stlib.geometry import moves_to_xy
+from stlib import drawings, leds, patterns
+from stlib.geometry import moves_to_xy, thin_polyline
 
 STATIC = Path(__file__).resolve().parent / "static"
-PREVIEW_POINTS = 700
+THUMBNAIL_POINTS = 700
 log = logging.getLogger("sandtable")
 
 
@@ -45,6 +45,7 @@ def get_ip() -> str | None:
 async def lifespan(app: FastAPI):
     cfg = st.load_config()
     patterns.load_svg_patterns(STATIC / "images")
+    drawings.load(ROOT / cfg.server.drawings_dir)
 
     com = st.create_com(cfg)
     worker = st.Worker(com)
@@ -84,6 +85,11 @@ class PatternRequest(BaseModel):
     seed: int | None = None
 
 
+class DrawingRequest(BaseModel):
+    name: str
+    points: list
+
+
 class ControlRequest(BaseModel):
     action: str
 
@@ -115,10 +121,13 @@ def _build(pattern: patterns.Pattern, req: PatternRequest) -> st.PathMaker:
         raise HTTPException(422, str(e))
 
 
-def _preview(pattern: patterns.Pattern, req: PatternRequest) -> dict:
+def _preview(pattern: patterns.Pattern, req: PatternRequest,
+             max_points: int | None = None) -> dict:
     pm = _build(pattern, req)
     moves = pm.moves()
-    xy = moves_to_xy(moves, max_points=PREVIEW_POINTS)
+    xy = moves_to_xy(moves, max_points=max_points)
+    if max_points is None:
+        xy = thin_polyline(xy)
     return {
         "points": [[round(x, 1), round(y, 1)] for x, y in xy],
         "moves": int(len(moves)),
@@ -179,13 +188,35 @@ def list_patterns():
     return [p.to_dict() for p in patterns.all_patterns()]
 
 
+@app.post("/api/drawings")
+def save_drawing(req: DrawingRequest):
+    try:
+        pattern = drawings.save(ROOT / app.state.cfg.server.drawings_dir,
+                                req.name, req.points)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return pattern.to_dict()
+
+
+@app.delete("/api/drawings/{pattern_id}")
+def delete_drawing(pattern_id: str):
+    _pattern(pattern_id)  # 404 if unknown
+    try:
+        drawings.delete(pattern_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    app.state.preview_cache.pop(pattern_id, None)
+    return {"ok": True}
+
+
 @app.get("/api/patterns/{pattern_id}/preview")
 def preview_defaults(pattern_id: str):
     """Preview with default parameters (cached, used for the thumbnails)."""
     cache = app.state.preview_cache
     if pattern_id not in cache:
         cache[pattern_id] = _preview(_pattern(pattern_id),
-                                     PatternRequest(seed=1))
+                                     PatternRequest(seed=1),
+                                     max_points=THUMBNAIL_POINTS)
     return cache[pattern_id]
 
 

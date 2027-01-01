@@ -84,6 +84,70 @@ function strokePath(ctx, pts, toPx) {
 }
 
 // ---------------------------------------------------------------- table view
+// The drawing is shown like grooves in sand: light ridges with a darker
+// middle, painted in drawing order so that newer lines bury older ones.
+const GROOVE_MM = 10;
+const MIDDLE_MM = 6;
+const SAND_STYLES = {
+  trail: { edge: "#edd08f", middle: "#6b5126" },
+  preview: { edge: "#93dccd", middle: "#1e574d" },
+};
+
+// painting thousands of segments is slow, so each drawing is kept on its own
+// canvas and only new segments are added to it
+const makeLayer = () =>
+  ({ canvas: document.createElement("canvas"), points: null, size: 0, drawn: 0 });
+const layers = { trail: makeLayer(), preview: makeLayer() };
+
+function paintGroove(ctx, px, from, scale, style) {
+  const edge = GROOVE_MM * scale;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (let i = from; i < px.length; i++) {
+    ctx.strokeStyle = style.edge;
+    ctx.lineWidth = edge;
+    ctx.beginPath();
+    ctx.moveTo(...px[i - 1]);
+    ctx.lineTo(...px[i]);
+    ctx.stroke();
+
+    // the ridge just painted over the end of the previous middle: repaint
+    // the middle far enough back to keep the groove continuous
+    ctx.strokeStyle = style.middle;
+    ctx.lineWidth = MIDDLE_MM * scale;
+    ctx.beginPath();
+    ctx.moveTo(...px[i]);
+    for (let j = i - 1, length = 0; j >= 0 && length < edge; j--) {
+      ctx.lineTo(...px[j]);
+      length += Math.hypot(px[j + 1][0] - px[j][0], px[j + 1][1] - px[j][1]);
+    }
+    ctx.stroke();
+  }
+}
+
+function drawLayer(target, layer, points, size, scale, style) {
+  const dpr = window.devicePixelRatio || 1;
+  const pixels = Math.round(size * dpr);
+  if (layer.points !== points || layer.size !== pixels) {
+    layer.canvas.width = layer.canvas.height = pixels;   // also clears it
+    layer.points = points;
+    layer.size = pixels;
+    layer.px = [];
+    layer.drawn = 0;
+  }
+  if (points.length > layer.drawn) {
+    const c = size / 2;
+    for (let i = layer.drawn; i < points.length; i++) {
+      layer.px.push([c + points[i][0] * scale, c - points[i][1] * scale]);
+    }
+    const ctx = layer.canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintGroove(ctx, layer.px, Math.max(1, layer.drawn), scale, style);
+    layer.drawn = points.length;
+  }
+  target.drawImage(layer.canvas, 0, 0, size, size);
+}
+
 function drawTable() {
   const canvas = $("#table");
   const ctx = fitCanvas(canvas);
@@ -120,20 +184,13 @@ function drawTable() {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
-  // selected pattern preview
-  if (state.preview) {
-    ctx.strokeStyle = "#6cc4b4";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 4]);
-    strokePath(ctx, state.preview.points, toPx);
-    ctx.setLineDash([]);
-  }
-
-  // what the simulator has drawn
+  // what has been drawn, and on top of it what the preview would add
   if (state.trail.length) {
-    ctx.strokeStyle = "#e3b866";
-    ctx.lineWidth = 2;
-    strokePath(ctx, state.trail, toPx);
+    drawLayer(ctx, layers.trail, state.trail, size, scale, SAND_STYLES.trail);
+  }
+  if (state.preview) {
+    drawLayer(ctx, layers.preview, state.preview.points, size, scale,
+              SAND_STYLES.preview);
   }
 
   // the ball
@@ -187,6 +244,20 @@ function drawThumb(canvas, points) {
 }
 
 // ---------------------------------------------------------------- patterns
+let activeTab = "parametric";
+
+function showTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.tab === tab);
+    b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+  });
+  document.querySelectorAll(".tile").forEach((t) =>
+    (t.hidden = t.dataset.source !== tab));
+  $("#btn-new").hidden = tab !== "image";
+  redrawThumbs();   // hidden canvases have no size to draw on
+}
+
 async function loadPatterns() {
   state.patterns = await api("/api/patterns");
   const gallery = $("#gallery");
@@ -198,6 +269,8 @@ async function loadPatterns() {
     tile.setAttribute("role", "option");
     tile.setAttribute("aria-selected", "false");
     tile.dataset.id = p.id;
+    tile.dataset.source = p.source;
+    tile.hidden = p.source !== activeTab;
     tile.innerHTML = `<canvas></canvas><span></span>`;
     tile.querySelector("span").textContent = p.label;
     tile.onclick = () => selectPattern(p.id);
@@ -207,10 +280,11 @@ async function loadPatterns() {
     api(`/api/patterns/${p.id}/preview`)
       .then((pv) => {
         state.thumbs[p.id] = pv.points;
-        drawThumb(tile.querySelector("canvas"), pv.points);
+        if (!tile.hidden) drawThumb(tile.querySelector("canvas"), pv.points);
       })
       .catch(() => {});
   }
+  showTab(activeTab);
 }
 
 function selectPattern(id) {
@@ -228,8 +302,23 @@ function selectPattern(id) {
   $("#sel-title").textContent = p.label;
   $("#sel-desc").textContent = p.description;
   $("#btn-shuffle").hidden = !p.randomized;
+  $("#btn-delete").hidden = !p.deletable;
   buildParams(p);
-  refreshPreview();
+  clearPreview();
+}
+
+async function deleteSelected() {
+  const p = state.selected;
+  if (!p || !p.deletable || !confirm(`Delete the drawing "${p.label}"?`)) return;
+  try {
+    await api(`/api/drawings/${p.id}`, { method: "DELETE" });
+    state.selected = null;
+    clearPreview();
+    $("#settings").hidden = true;
+    await loadPatterns();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 function randomSeed() {
@@ -269,7 +358,7 @@ function buildParams(p) {
       state.values[q.name] = v;
       num.value = v;
       rng.value = v;
-      refreshPreview();
+      clearPreview();
     };
     rng.oninput = () => set(Number(rng.value));
     num.oninput = () => { if (num.value !== "") set(Number(num.value)); };
@@ -287,34 +376,47 @@ function buildChoice(row, q) {
   select.value = q.default;
   select.onchange = () => {
     state.values[q.name] = Number(select.value);
-    refreshPreview();
+    clearPreview();
   };
   return row;
 }
 
 let previewCounter = 0;
-const refreshPreview = debounce(async () => {
+
+/** Forget the shown preview, it no longer matches the settings. */
+function clearPreview() {
+  previewCounter++;               // also drops a request still in flight
+  state.preview = null;
+  $("#estimate").textContent = "";
+  drawTable();
+}
+
+function showEstimate() {
+  const pv = state.preview;
+  $("#estimate").textContent =
+    `≈ ${formatDuration(pv.seconds)} at ${pv.speed} % speed`;
+}
+
+async function showPreview() {
   const p = state.selected;
   if (!p) return;
-  const mine = ++previewCounter;
+  clearPreview();
+  const mine = previewCounter;
+  $("#estimate").textContent = "Calculating…";
   try {
     const pv = await api(`/api/patterns/${p.id}/preview`, {
       method: "POST",
       body: { params: state.values, seed: state.seed },
     });
-    if (mine !== previewCounter) return;  // a newer request is on its way
+    if (mine !== previewCounter) return;  // settings changed meanwhile
     state.preview = pv;
-    $("#estimate").textContent =
-      `≈ ${formatDuration(pv.seconds)} at ${pv.speed} % speed`;
-    $("#btn-run").disabled = false;
+    showEstimate();
   } catch (err) {
     if (mine !== previewCounter) return;
-    state.preview = null;
     $("#estimate").textContent = err.message;
-    $("#btn-run").disabled = true;
   }
   drawTable();
-}, 150);
+}
 
 async function runSelected() {
   const p = state.selected;
@@ -325,8 +427,7 @@ async function runSelected() {
       body: { params: state.values, seed: state.seed },
     });
     toast(`${p.label} added to the queue`);
-    if (p.randomized) state.seed = randomSeed();  // next one is a new drawing
-    if (p.randomized) refreshPreview();
+    clearPreview();
     poll();
   } catch (err) {
     toast(err.message, true);
@@ -432,7 +533,11 @@ const sendSpeed = debounce(async (v) => {
   try { await api("/api/speed", { method: "POST", body: { speed: v } }); }
   catch (err) { toast(err.message, true); }
   speedPending = false;
-  refreshPreview();   // the time estimate depends on the speed
+  if (state.preview) {            // the time estimate depends on the speed
+    state.preview.seconds *= state.preview.speed / v;
+    state.preview.speed = v;
+    showEstimate();
+  }
 }, 400);
 
 async function control(action) {
@@ -526,8 +631,12 @@ function init() {
   document.querySelectorAll("[data-action]").forEach((b) =>
     (b.onclick = () => control(b.dataset.action)));
 
+  document.querySelectorAll("[data-tab]").forEach((b) =>
+    (b.onclick = () => showTab(b.dataset.tab)));
+  $("#btn-delete").onclick = deleteSelected;
   $("#btn-run").onclick = runSelected;
-  $("#btn-shuffle").onclick = () => { state.seed = randomSeed(); refreshPreview(); };
+  $("#btn-preview").onclick = showPreview;
+  $("#btn-shuffle").onclick = () => { state.seed = randomSeed(); showPreview(); };
   $("#btn-smooth").onclick = () => control("reset_trail");
   $("#btn-shutdown").onclick = () => {
     if (confirm("Really shut the device down?")) control("shutdown");
@@ -557,7 +666,7 @@ function init() {
 function redrawThumbs() {
   document.querySelectorAll(".tile").forEach((tile) => {
     const pts = state.thumbs[tile.dataset.id];
-    if (pts) drawThumb(tile.querySelector("canvas"), pts);
+    if (pts && !tile.hidden) drawThumb(tile.querySelector("canvas"), pts);
   });
 }
 

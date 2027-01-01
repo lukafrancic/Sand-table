@@ -32,28 +32,54 @@ def moves_to_xy(moves, start_r_steps: float = 0.0, start_phi_steps: float = 0.0,
     """
     moves = np.asarray(moves, dtype=float).reshape(-1, 2)
 
-    r_cur = start_r_steps
-    phi_cur = start_phi_steps
-    r_chunks = [np.array([r_cur])]
-    phi_chunks = [np.array([phi_cur])]
+    r_new = moves[:, 0]
+    dphi = moves[:, 1]
+    r_old = np.concatenate(([start_r_steps], r_new[:-1]))
+    phi_old = start_phi_steps + np.concatenate(([0.0], np.cumsum(dphi)[:-1]))
 
-    for r_new, dphi in moves:
-        dphi_rad = abs(dphi) / ANGLE_STEPS_RAD
-        dr_mm = abs(r_new - r_cur) / RADIUS_STEPS_MM
-        n = max(1, math.ceil(dphi_rad / max_dphi), math.ceil(dr_mm / max_dr_mm))
-        t = np.linspace(0, 1, n + 1)[1:]
-        r_chunks.append(r_cur + (r_new - r_cur) * t)
-        phi_chunks.append(phi_cur + dphi * t)
-        r_cur, phi_cur = r_new, phi_cur + dphi
+    # sub-segments per move
+    n = np.maximum(
+        np.ceil(np.abs(dphi) / ANGLE_STEPS_RAD / max_dphi),
+        np.ceil(np.abs(r_new - r_old) / RADIUS_STEPS_MM / max_dr_mm))
+    n = np.maximum(n, 1).astype(int)
+    idx = np.repeat(np.arange(len(moves)), n)
+    t = (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n) + 1) / n[idx]
 
-    r = np.concatenate(r_chunks) / RADIUS_STEPS_MM
-    phi = np.concatenate(phi_chunks) / ANGLE_STEPS_RAD
+    r = np.concatenate((
+        [start_r_steps], r_old[idx] + (r_new - r_old)[idx] * t
+    )) / RADIUS_STEPS_MM
+    phi = np.concatenate((
+        [start_phi_steps], phi_old[idx] + dphi[idx] * t
+    )) / ANGLE_STEPS_RAD
     xy = np.column_stack((r * np.cos(phi), r * np.sin(phi)))
 
     if max_points and len(xy) > max_points:
         idx = np.linspace(0, len(xy) - 1, max_points).round().astype(int)
         xy = xy[idx]
     return xy
+
+
+def thin_polyline(xy: np.ndarray, min_dist: float = 2.0,
+                  corner_deg: float = 20.0) -> np.ndarray:
+    """
+    Drop points closer than ``min_dist`` mm to the last kept one, but keep the
+    corners (direction changes above ``corner_deg``) so shapes stay sharp.
+    """
+    if len(xy) < 3:
+        return xy
+    seg = np.diff(xy, axis=0)
+    heading = np.arctan2(seg[:, 1], seg[:, 0])
+    turn = np.abs((np.diff(heading) + np.pi) % (2 * np.pi) - np.pi)
+    corner = np.concatenate(([True], turn > math.radians(corner_deg), [True]))
+
+    keep = [0]
+    last_x, last_y = xy[0]
+    for i, (x, y) in enumerate(xy.tolist()[1:], start=1):
+        dist = math.hypot(x - last_x, y - last_y)
+        if dist >= min_dist or (corner[i] and dist > 0.2) or i == len(xy) - 1:
+            keep.append(i)
+            last_x, last_y = x, y
+    return xy[keep]
 
 
 def moves_duration(moves, start_r_steps: float = 0.0,
