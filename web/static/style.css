@@ -115,6 +115,15 @@ dialog::backdrop { background: #000a; }
   background: var(--bg); color: var(--text);
   border: 1px solid var(--line); border-radius: 6px;
 }
+.upload { display: flex; gap: 14px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+.upload .file {
+  font-size: .95rem; cursor: pointer; padding: 10px 14px; border-radius: 10px;
+  background: var(--card-2); border: 1px solid var(--line);
+}
+.upload .file:hover, .upload .file:focus-within { border-color: var(--sand-dim); }
+.upload input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.upload figure { margin: 0; width: 100%; max-width: 420px; text-align: center; }
+.upload img { width: 100%; aspect-ratio: 1; border-radius: 50%; border: 1px solid var(--line); }
 .run-buttons { display: flex; gap: 8px; margin-left: auto; }
 .run-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 

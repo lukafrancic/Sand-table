@@ -7,11 +7,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import stlib as st
+from stlib import image
 from stlib import drawings, leds, patterns, shapes
 from stlib.config import load_config
 from stlib.geometry import ANGLE_STEPS_RAD, RADIUS_STEPS_MM, moves_to_xy, thin_polyline
@@ -350,7 +352,7 @@ def _fake_serial(monkeypatch, reply: bytes):
 
 
 def test_position_is_polled_at_most_twice_a_second(monkeypatch):
-    r, phi = int(100 * RADIUS_STEPS_MM), -26500 // 4
+    r, phi = int(100 * RADIUS_STEPS_MM), -int(2 * np.pi * ANGLE_STEPS_RAD) // 4
     reply = (b"ab\x75" + r.to_bytes(4, "big", signed=True)
              + phi.to_bytes(4, "big", signed=True))
     com = _fake_serial(monkeypatch, reply)
@@ -489,3 +491,54 @@ def test_bad_drawings_are_rejected(client, points):
 
 def test_index_served(client):
     assert "Sand table" in client.get("/").text
+
+
+def test_image_wiggles_only_where_dark(tmp_path):
+    img = np.full((100, 100), 255, np.uint8)
+    img[:, :50] = 0                                  # left half black
+    f = tmp_path / "half.png"
+    Image.fromarray(img).save(f)
+    p = patterns.ImagePattern(f)
+    dark = p.darkness(p.parse({"smoothing": 0}))
+    assert dark[120, 40] > 0.9 and dark[120, 200] < 0.1
+
+    xy = image.wiggle_spiral(dark, 200, 10, 9, 9)
+    r = np.hypot(xy[:, 0], xy[:, 1])
+    angle = np.unwrap(np.arctan2(xy[:, 1], xy[:, 0]))
+    off = np.abs(r - np.minimum(10 * angle / (2 * np.pi), 200))
+    assert off[xy[:, 0] > 20].max() < 0.5 and off[xy[:, 0] < -20].max() > 3
+
+
+def test_bad_upload_is_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        image.store_upload(b"not a picture", tmp_path / "x.png")
+
+
+def test_lines_are_closer_where_dark():
+    dark = np.zeros((240, 240))
+    dark[:, :120] = 1                                # left half black
+    xy = image.spaced_spiral(dark, 200, 8, 24)
+    # radii where the line crosses the two horizontal half axes
+    y = xy[:, 1]
+    cross = np.where(np.diff(np.signbit(y)))[0]
+    x = xy[cross, 0]
+    left = np.sum((x < -20) & (x > -190))
+    right = np.sum((x > 20) & (x < 190))
+    assert left > 2.5 * right
+    assert np.hypot(*xy.T).max() <= 200.001
+
+
+def test_adaptive_fill_is_denser_where_dark_and_upright():
+    dark = np.zeros((240, 240))
+    dark[:, :120] = 1                                # left half black
+    xy = image.adaptive_fill(dark, 200, 4, 24)
+    assert np.sum(xy[:, 0] < -10) > 8 * np.sum(xy[:, 0] > 10)
+    assert np.hypot(*xy.T).max() <= 200
+    assert np.allclose(xy[0], 0)     # starting in the center fixes the angle
+
+    p = patterns.ImagePattern()
+    pm = p.build(p.parse({"style": 2}))
+    moves = pm.moves()
+    end = moves[:, 1].sum() / ANGLE_STEPS_RAD
+    assert moves[0, 1] == 0 and abs(end) < 2 * np.pi * 50
+

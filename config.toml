@@ -17,9 +17,6 @@ mode = "serial"
 [serial]
 port = "COM10"          # Windows: "COM10", Raspberry Pi: "/dev/ttyACM0"
 baudrate = 115200
-# Steps for one turn of the table, used to convert the position the Arduino
-# reports. Same value as PHI_STEPS in MotorDrive.h.
-phi_steps_per_turn = 26500
 
 [simulator]
 # 1.0 = same speed as the real table, 5.0 = five times faster.

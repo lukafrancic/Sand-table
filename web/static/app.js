@@ -303,6 +303,7 @@ function selectPattern(id) {
   $("#sel-desc").textContent = p.description;
   $("#btn-shuffle").hidden = !p.randomized;
   $("#btn-delete").hidden = !p.deletable;
+  $("#upload").hidden = !p.upload;
   buildParams(p);
   clearPreview();
 }
@@ -330,6 +331,8 @@ function buildParams(p) {
   box.innerHTML = "";
   for (const q of p.params) {
     const row = document.createElement("div");
+    if (q.when) Object.assign(row.dataset,
+                              { when: q.when.name, equals: q.when.value });
     if (q.choices.length) {
       box.appendChild(buildChoice(row, q));
       continue;
@@ -364,6 +367,13 @@ function buildParams(p) {
     num.oninput = () => { if (num.value !== "") set(Number(num.value)); };
     box.appendChild(row);
   }
+  showRelevantParams();
+}
+
+/** Hide settings that don't apply to the current choice. */
+function showRelevantParams() {
+  document.querySelectorAll("#params [data-when]").forEach((row) =>
+    (row.hidden = state.values[row.dataset.when] !== Number(row.dataset.equals)));
 }
 
 function buildChoice(row, q) {
@@ -376,6 +386,7 @@ function buildChoice(row, q) {
   select.value = q.default;
   select.onchange = () => {
     state.values[q.name] = Number(select.value);
+    showRelevantParams();
     clearPreview();
   };
   return row;
@@ -388,6 +399,8 @@ function clearPreview() {
   previewCounter++;               // also drops a request still in flight
   state.preview = null;
   $("#estimate").textContent = "";
+  // the picture stays on screen and follows the settings
+  if (state.selected && state.selected.upload) refreshProcessed();
   drawTable();
 }
 
@@ -416,6 +429,40 @@ async function showPreview() {
     $("#estimate").textContent = err.message;
   }
   drawTable();
+}
+
+/** The picture after framing and smoothing, as the line sees it. */
+let processedCounter = 0;
+const refreshProcessed = debounce(async () => {
+  const mine = ++processedCounter;
+  const res = await fetch("/api/image/processed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ params: state.values }),
+  });
+  if (!res.ok) return;                   // keep the last good one
+  const blob = await res.blob();
+  if (mine !== processedCounter) return;
+  const img = $("#processed");
+  URL.revokeObjectURL(img.src);
+  img.src = URL.createObjectURL(blob);
+  $("#processed-box").hidden = false;
+}, 250);
+
+async function uploadImage(event) {
+  const file = event.target.files[0];
+  event.target.value = "";               // same file can be chosen again
+  if (!file) return;
+  try {
+    const res = await fetch("/api/image", { method: "PUT", body: file });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const pv = await api("/api/patterns/photo/preview");   // new thumbnail
+    state.thumbs.photo = pv.points;
+    redrawThumbs();
+    showPreview();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 async function runSelected() {
@@ -636,6 +683,7 @@ function init() {
   $("#btn-delete").onclick = deleteSelected;
   $("#btn-run").onclick = runSelected;
   $("#btn-preview").onclick = showPreview;
+  $("#image-file").onchange = uploadImage;
   $("#btn-shuffle").onclick = () => { state.seed = randomSeed(); showPreview(); };
   $("#btn-smooth").onclick = () => control("reset_trail");
   $("#btn-shutdown").onclick = () => {

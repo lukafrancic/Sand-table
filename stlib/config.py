@@ -19,7 +19,6 @@ MODES = ("serial", "simulator", "auto")
 class SerialConfig:
     port: str = "COM10"
     baudrate: int = 115200
-    phi_steps_per_turn: int = 26500
 
 
 @dataclass

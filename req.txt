@@ -1,4 +1,5 @@
 numpy
+pillow
 pyserial
 spidev; sys_platform == "linux"
 fastapi[standard]

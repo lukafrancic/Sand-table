@@ -30,7 +30,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import shapes
+from PIL import Image
+
+from . import image, shapes
 from .load_svg import get_pts_from_svg
 from .path_maker import PathMaker, SpiralAboutCenter
 
@@ -50,6 +52,8 @@ class Param:
     kind: str = "int"  # "int" or "float"
     # ((value, label), ...) shows a dropdown instead of a slider
     choices: tuple = ()
+    # (other parameter, value): only shown while that parameter has the value
+    when: tuple = ()
 
     def coerce(self, value):
         """Validate a raw value from the client and convert it."""
@@ -72,6 +76,8 @@ class Param:
             "min": self.min, "max": self.max, "step": self.step,
             "unit": self.unit, "kind": self.kind,
             "choices": [{"value": v, "label": t} for v, t in self.choices],
+            "when": ({"name": self.when[0], "value": self.when[1]}
+                     if self.when else None),
         }
 
 
@@ -461,6 +467,89 @@ class EraserPattern(Pattern):
         return _path(np.column_stack((r * np.cos(theta), r * np.sin(theta))))
 
 
+class ImagePattern(Pattern):
+    id = "photo"
+    label = "Photo"
+    description = ("Your picture as one spiral: dark areas get closer lines, "
+                   "stronger wiggles or tighter folds. Bold shapes work best.")
+    source = "photo"
+    upload = True
+    params = (
+        Param("style", "Style", 0, 0, 2,
+              choices=((0, "Wiggle"), (1, "Line spacing"),
+                       (2, "Adaptive fill"))),
+        Param("zoom", "Zoom", 1, 0.5, 4, 0.05, kind="float"),
+        Param("shift_x", "Move view right", 0, -100, 100, 1, "%"),
+        Param("shift_y", "Move view up", 0, -100, 100, 1, "%"),
+        Param("smoothing", "Smoothing filter", 2, 0, 2,
+              choices=image.SMOOTHING),
+        Param("strength", "Smoothing strength", 4, 0, 15, 0.5, "mm",
+              kind="float"),
+        Param("edges", "Bilateral edge tolerance", 12, 2, 50, 1, "%"),
+        Param("contrast", "Contrast", 1.0, 0.5, 4, 0.1, kind="float"),
+        Param("invert", "Tones", 0, 0, 1,
+              choices=((0, "Dark = wiggly"), (1, "Light = wiggly"))),
+        Param("radius", "Picture radius", 240, 80, R_MAX_MM - 10, 5, "mm"),
+        Param("spacing_dark", "Spacing in dark areas", 4, 1, 15, 0.25, "mm",
+              kind="float", when=("style", 1)),
+        Param("spacing_light", "Spacing in light areas", 10, 1, 15, 0.5, "mm",
+              kind="float", when=("style", 1)),
+        Param("fill_dark", "Fold size in dark areas", 4, 2, 15, 0.5, "mm",
+              kind="float", when=("style", 2)),
+        Param("fill_light", "Fold size in light areas", 24, 8, 60, 1, "mm",
+              kind="float", when=("style", 2)),
+        Param("spacing", "Line spacing", 15, 6, 25, 0.5, "mm", kind="float",
+              when=("style", 0)),
+        Param("height", "Wiggle height", 80, 20, 150, 5, "% of spacing",
+              when=("style", 0)),
+        Param("wavelength", "Wiggle length", 14, 5, 25, 0.5, "mm",
+              kind="float", when=("style", 0)),
+    )
+
+    def __init__(self, image_file: Path | None = None):
+        # set by the web server, without a file a demo picture is used
+        self.image_file = image_file
+
+    def darkness(self, values: dict) -> np.ndarray:
+        """The picture as the spiral sees it."""
+        if self.image_file and Path(self.image_file).exists():
+            with Image.open(self.image_file) as f:
+                img = f.convert("L")
+        else:
+            img = image.demo_image()
+        img = image.frame(img, values["zoom"], values["shift_x"] / 100,
+                          values["shift_y"] / 100)
+        px_per_mm = (image.SIZE - 1) / (2 * values["radius"])
+        return image.process(
+            img, values["smoothing"], values["strength"] * px_per_mm,
+            values["edges"] / 100, values["contrast"], bool(values["invert"]))
+
+    def build(self, values, seed=None):
+        if values["style"] == 1:
+            if values["spacing_dark"] >= values["spacing_light"]:
+                raise ValueError("The spacing in dark areas must be smaller "
+                                 "than in light areas")
+            return _path(image.spaced_spiral(
+                self.darkness(values), values["radius"],
+                values["spacing_dark"], values["spacing_light"]))
+        if values["style"] == 2:
+            if values["fill_dark"] >= values["fill_light"]:
+                raise ValueError("The fold size in dark areas must be smaller "
+                                 "than in light areas")
+            return _path(image.adaptive_fill(
+                self.darkness(values), values["radius"],
+                values["fill_dark"], values["fill_light"]))
+        height = values["spacing"] * values["height"] / 100
+        _check_radius(values["radius"] + height / 2, "Radius + wiggle")
+        pts = image.wiggle_spiral(self.darkness(values), values["radius"],
+                                  values["spacing"], height,
+                                  values["wavelength"])
+        return _path(pts)
+
+    def to_dict(self):
+        return {**super().to_dict(), "upload": True}
+
+
 class SvgPattern(Pattern):
     """A drawing from an svg file with a path labelled ``img_path``."""
     source = "image"
@@ -544,5 +633,6 @@ def load_svg_patterns(images_dir: str | Path) -> None:
 for _pattern in (SpiralPattern, PolygonPattern, CirclePattern, StarPattern,
                  MorphPattern, SuperformulaPattern, SpirographPattern,
                  RosePattern, WavyRingsPattern, PerlinRingsPattern,
-                 PhyllotaxisPattern, MazePattern, EraserPattern):
+                 PhyllotaxisPattern, MazePattern, EraserPattern,
+                 ImagePattern):
     register(_pattern())

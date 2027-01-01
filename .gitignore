@@ -28,3 +28,4 @@ LEDuino_copy.ino
 config.local.toml
 led_settings.json
 user_patterns/
+user_photos/

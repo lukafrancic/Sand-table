@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="dark" />
   <title>Sand table</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -23,6 +24,7 @@
         <div class="tabs" role="tablist">
           <button role="tab" data-tab="parametric">Parametric</button>
           <button role="tab" data-tab="image">Drawings</button>
+          <button role="tab" data-tab="photo">Photo</button>
           <button id="btn-new" class="ghost small" hidden>✎ Draw new</button>
         </div>
         <div id="gallery" class="gallery" role="listbox" aria-label="Patterns"></div>
@@ -36,6 +38,14 @@
           </div>
           <button id="btn-shuffle" class="ghost" hidden>↻ Shuffle</button>
           <button id="btn-delete" class="danger small" hidden>Delete</button>
+        </div>
+        <div id="upload" class="upload" hidden>
+          <label class="file">Change picture…
+            <input type="file" id="image-file" accept="image/*"></label>
+          <figure id="processed-box" hidden>
+            <img id="processed" alt="The picture after filtering">
+            <figcaption class="muted">Filtered picture the line follows</figcaption>
+          </figure>
         </div>
         <div id="params" class="params"></div>
         <div class="run-row">

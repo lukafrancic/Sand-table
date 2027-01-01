@@ -6,7 +6,7 @@ from enum import Enum, auto
 import threading
 from typing import TypedDict
 
-from .geometry import RADIUS_STEPS_MM
+from .geometry import ANGLE_STEPS_RAD, RADIUS_STEPS_MM
 
 log = logging.getLogger(__name__)
 
@@ -51,8 +51,7 @@ class SerialCOM:
 
     POS_INTERVAL = 0.5 # s, how often the position is requested at most
 
-    def __init__(self, COM: str, baudrate: int = BAUDRATE,
-                 phi_steps_per_turn: int = 26500):
+    def __init__(self, COM: str, baudrate: int = BAUDRATE):
         try:
             import serial  # imported here so the simulator works without it
         except ImportError as e:
@@ -83,7 +82,6 @@ class SerialCOM:
         self._cmd_homed = False
         self._speed_pct = 100
         # ball position, only polled while somebody needs it
-        self._phi_steps_per_turn = phi_steps_per_turn
         self._track_position = False
         self._position = None          # (r, phi) in steps
         self._position_supported = None  # None until the firmware answered
@@ -308,7 +306,7 @@ class SerialCOM:
         if position is None:
             return None
         r_mm = position[0] / RADIUS_STEPS_MM
-        turn = self._phi_steps_per_turn
+        turn = 2 * math.pi * ANGLE_STEPS_RAD   # steps per table rotation
         phi_deg = (position[1] % turn) / turn * 360
         phi = math.radians(phi_deg)
         return {"r_mm": round(r_mm, 2), "phi_deg": round(phi_deg, 2),

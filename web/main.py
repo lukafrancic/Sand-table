@@ -5,6 +5,7 @@ Run with ``python run.py`` from the repository root (or, as before,
 ``uvicorn main:app`` from this folder). Which controller is used - real
 Arduino or simulator - comes from config.toml, see ``stlib/config.py``.
 """
+import io
 import logging
 import shlex
 import socket
@@ -18,16 +19,20 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from PIL import Image
 
 import stlib as st
 from stlib import drawings, leds, patterns
+from stlib import image
 from stlib.geometry import moves_to_xy, thin_polyline
 
 STATIC = Path(__file__).resolve().parent / "static"
 THUMBNAIL_POINTS = 700
+IMAGE_FILE = ROOT / "user_photos" / "photo.png"
+MAX_UPLOAD = 15 * 1024 * 1024
 log = logging.getLogger("sandtable")
 
 
@@ -57,6 +62,7 @@ async def lifespan(app: FastAPI):
                              ROOT / cfg.leds.settings_file)
     led.start()
 
+    patterns.get_pattern("photo").image_file = IMAGE_FILE
     app.state.cfg = cfg
     app.state.led = led
     app.state.worker = worker
@@ -186,6 +192,35 @@ def set_led(changes: dict):
 @app.get("/api/patterns")
 def list_patterns():
     return [p.to_dict() for p in patterns.all_patterns()]
+
+
+@app.put("/api/image")
+async def upload_image(request: Request):
+    """Replace the picture of the photo pattern (raw file as the body)."""
+    data = b""
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_UPLOAD:
+            raise HTTPException(413, "The image is larger than 15 MB")
+    try:
+        image.store_upload(data, IMAGE_FILE)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    app.state.preview_cache.pop("photo", None)
+    return {"ok": True}
+
+
+@app.post("/api/image/processed")
+def processed_image(req: PatternRequest):
+    """The smoothed picture, to help with tuning the settings."""
+    pattern = _pattern("photo")
+    try:
+        dark = pattern.darkness(pattern.parse(req.params))
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    buf = io.BytesIO()
+    Image.fromarray((255 * (1 - dark)).astype("uint8")).save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png")
 
 
 @app.post("/api/drawings")
