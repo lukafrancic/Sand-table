@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import stlib as st
-from stlib import patterns
+from stlib import leds, patterns
 from stlib.geometry import moves_to_xy
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -52,13 +52,19 @@ async def lifespan(app: FastAPI):
     worker.start()
     worker.home()
 
+    led = leds.LedController(leds.create_strip(cfg.leds), com, cfg.leds,
+                             ROOT / cfg.leds.settings_file)
+    led.start()
+
     app.state.cfg = cfg
+    app.state.led = led
     app.state.worker = worker
     app.state.preview_cache = {}
     log.info("Sand table ready: %s", com.info())
     try:
         yield
     finally:
+        led.stop()
         worker.stop(clear=True)
         worker.end_workers()
         close = getattr(com, "close", None)
@@ -143,9 +149,29 @@ def status(request: Request, trail_since: int | None = None,
     com = _worker().com
     data["device"] = {"info": com.info(), "ip": get_ip(),
                       "port": request.url.port or 80}
+    data["led"] = app.state.led.status()
     if trail_since is not None and hasattr(com, "trail_since"):
         data["trail"] = com.trail_since(trail_since, trail_epoch)
     return data
+
+
+@app.get("/api/led")
+def get_led():
+    led = app.state.led
+    return {
+        "settings": led.settings,
+        "palettes": [{"id": k, "label": v[0]} for k, v in leds.PALETTES.items()],
+        "count": led.count,
+    }
+
+
+@app.post("/api/led")
+def set_led(changes: dict):
+    """Change some of the LED settings."""
+    try:
+        return app.state.led.update(changes)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.get("/api/patterns")

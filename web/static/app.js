@@ -13,6 +13,7 @@ const state = {
   trailEpoch: null,
   thumbs: {},            // id -> preview points for the gallery
   status: null,
+  led: null,             // LED settings
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -88,7 +89,7 @@ function drawTable() {
   const ctx = fitCanvas(canvas);
   const size = canvas.clientWidth;
   const c = size / 2;
-  const scale = (size / 2 - 6) / TABLE_RADIUS_MM;
+  const scale = (size / 2 - 14) / TABLE_RADIUS_MM;
   const toPx = (x, y) => [c + x * scale, c - y * scale];
 
   ctx.clearRect(0, 0, size, size);
@@ -113,6 +114,8 @@ function drawTable() {
     ctx.arc(c, c, r * scale, 0, Math.PI * 2);
     ctx.stroke();
   }
+
+  drawRing(ctx, c);
 
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
@@ -144,6 +147,26 @@ function drawTable() {
     ctx.arc(px, py, 5, 0, Math.PI * 2);
     ctx.fill();
     ctx.shadowBlur = 0;
+  }
+}
+
+// where the simulator pretends the strip is mounted, matches the default offset
+const RING_MOUNT_DEG = -50;
+
+function drawRing(ctx, c) {
+  const led = state.status && state.status.led;
+  if (!led) return;
+  const hex = led.frame;
+  const n = hex.length / 6;
+  const step = (2 * Math.PI) / n;
+  ctx.lineWidth = 6;
+  ctx.lineCap = "butt";
+  for (let i = 0; i < n; i++) {
+    const a = i * step - (RING_MOUNT_DEG * Math.PI) / 180;
+    ctx.strokeStyle = "#" + hex.substr(i * 6, 6);
+    ctx.beginPath();
+    ctx.arc(c, c, c - 5, -a - step, -a + 0.004);  // canvas y points down
+    ctx.stroke();
   }
 }
 
@@ -352,7 +375,7 @@ function renderStatus(st) {
   let label = "Idle", cls = "";
   if (st.homing) { label = "Homing…"; cls = "ok"; }
   else if (!st.running) { label = "Paused"; }
-  else if (st.busy || st.queue_depth > 0) { label = "Drawing"; cls = "ok"; }
+  else if (st.busy || st.queue_depth > 0 || st.moving) { label = "Drawing"; cls = "ok"; }
   setPill($("#pill-state"), label, cls);
 
   $("#btn-start").classList.toggle("on", st.running);
@@ -376,6 +399,7 @@ function renderStatus(st) {
   $("#device").textContent = d.ip ? `http://${d.ip}:${d.port}` : "";
 
   renderQueue(st.jobs);
+  renderLedStatus(st);
 }
 
 function renderQueue(jobs) {
@@ -421,6 +445,83 @@ async function control(action) {
   }
 }
 
+// ---------------------------------------------------------------- lighting
+let ledPatch = {};
+
+const sendLed = debounce(async () => {
+  const patch = ledPatch;
+  ledPatch = {};
+  try {
+    await api("/api/led", { method: "POST", body: patch });
+  } catch (err) {
+    toast(err.message, true);
+  }
+  poll();
+}, 150);
+
+function setLed(key, value) {
+  if (!state.led) return;
+  state.led[key] = value;
+  ledPatch[key] = value;
+  renderLed();
+  sendLed();
+}
+
+function renderLed() {
+  const s = state.led;
+  document.querySelectorAll("[data-mode]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.mode === s.mode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === s.mode));
+  });
+  document.querySelectorAll("[data-for]").forEach((el) =>
+    (el.hidden = el.dataset.for !== s.mode));
+  $("#led-brightness").hidden = s.mode === "off";
+
+  document.querySelectorAll("[data-led]").forEach((el) => {
+    if (el.type === "checkbox") el.checked = s[el.dataset.led];
+    else el.value = s[el.dataset.led];
+  });
+  const units = { offset: "°", track_width: " LEDs", brightness: " %",
+                  track_bg: " %", palette_speed: "" };
+  document.querySelectorAll("[data-out]").forEach((el) =>
+    (el.textContent = s[el.dataset.out] + units[el.dataset.out]));
+}
+
+function renderLedStatus(st) {
+  if (!st.led) return;
+  $("#led-driver").textContent = "LED strip: " + st.led.driver;
+  const warning = $("#track-warning");
+  let text = "";
+  if (st.led.mode === "track" && !st.position) {
+    text = st.position_supported === false
+      ? "The Arduino firmware can't report the position. Upload the current sketch."
+      : "Waiting for the ball position…";
+  }
+  warning.textContent = text;
+  warning.hidden = !text;
+}
+
+async function loadLed() {
+  const data = await api("/api/led");
+  const select = $("#palette");
+  for (const p of data.palettes) select.add(new Option(p.label, p.id));
+  state.led = data.settings;
+  renderLed();
+
+  document.querySelectorAll("[data-mode]").forEach((b) =>
+    (b.onclick = () => setLed("mode", b.dataset.mode)));
+  document.querySelectorAll("[data-led]").forEach((el) => {
+    const isNumber = el.type === "range";
+    el.oninput = () => setLed(el.dataset.led,
+      el.type === "checkbox" ? el.checked : isNumber ? Number(el.value) : el.value);
+  });
+  document.querySelectorAll("[data-nudge]").forEach((b) =>
+    (b.onclick = () => {
+      const v = state.led.offset + Number(b.dataset.nudge);
+      setLed("offset", Math.max(-180, Math.min(180, v)));
+    }));
+}
+
 function init() {
   document.querySelectorAll("[data-action]").forEach((b) =>
     (b.onclick = () => control(b.dataset.action)));
@@ -442,6 +543,8 @@ function init() {
     drawTable();
     redrawThumbs();
   });
+
+  loadLed().catch((err) => toast(err.message, true));
 
   loadPatterns().then(() => {
     if (state.patterns.length) selectPattern(state.patterns[0].id);

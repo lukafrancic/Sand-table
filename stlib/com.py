@@ -18,7 +18,8 @@ def create_com(cfg: Config):
         return SimulatedCOM(time_scale=cfg.simulator.time_scale)
 
     try:
-        return SerialCOM(cfg.serial.port, baudrate=cfg.serial.baudrate)
+        return SerialCOM(cfg.serial.port, baudrate=cfg.serial.baudrate,
+                         phi_steps_per_turn=cfg.serial.phi_steps_per_turn)
     except ConnectionError as e:
         if cfg.mode != "auto":
             raise

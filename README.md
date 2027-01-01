@@ -133,3 +133,24 @@ Drawings from SVG files are picked up from `web/static/images/<name>/source.svg`
 ```
 pytest
 ```
+
+## Lighting
+
+The WS2812B strip is driven by the Pi itself: data on **GPIO10** (SPI MOSI) and
+a common ground with the strip's power supply.
+
+One time setup on the Pi:
+
+```
+sudo raspi-config nonint do_spi 0     # enable SPI, then reboot
+pip install -r req.txt
+```
+
+The user running the server needs to be in the `spi` group (the default `pi`
+user is). On a Pi 3 or 4, if the colours flicker, add `core_freq=500` and
+`core_freq_min=500` (Pi 3: 250) to `config.txt`, so the SPI clock stays constant.
+
+Modes (chosen on the web page): off, single color, palette and ball tracking.
+Tracking asks the Arduino for the position twice a second, which needs the
+current `SandTableArduino` sketch.
+

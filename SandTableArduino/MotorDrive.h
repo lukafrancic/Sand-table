@@ -22,6 +22,9 @@ constexpr uint8_t PHI_DIR_PIN = 61;
 constexpr uint8_t PHI_ENABLE_PIN = 56;
 constexpr uint8_t PHI_SWITCH_PIN = 2;
 
+// power down the stepper drivers after this long without a move, 0 = never
+constexpr unsigned long MOTOR_SLEEP_TIMEOUT_MS = 20000;
+
 enum class MotorState {
     home,
     moveActive,
@@ -41,6 +44,8 @@ class MotorDrive {
         void updateSpeed(float speed);
         void resetPosition();
         int getCurrentAngle();
+        long getRSteps() { return rMotor.currentPosition(); }
+        long getPhiSteps() { return phiMotor.currentPosition(); }
         bool isHomed = false;
         MotorState mState = MotorState::home;
 
@@ -54,6 +59,11 @@ class MotorDrive {
         bool phiHomed = false;
         uint8_t prevPhiStopVal = 1;
 
+        bool motorsEnabled = true;
+        unsigned long finishedAt = 0;
+
         void homeMotor();
         void runMotors();
+        void finishMove();
+        void setMotorsEnabled(bool enabled);
 };

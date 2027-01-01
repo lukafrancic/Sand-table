@@ -26,7 +26,11 @@ void MotorDrive::runLoop() {
         this->runMotors();
         break;
     case MotorState::moveFinished:
-        // wait for new command
+        // wait for new command, release the motors if none shows up
+        if (MOTOR_SLEEP_TIMEOUT_MS > 0 && this->motorsEnabled &&
+            millis() - this->finishedAt >= MOTOR_SLEEP_TIMEOUT_MS) {
+            this->setMotorsEnabled(false);
+        }
         break;
     case MotorState::idle:
         // wait for resume
@@ -38,6 +42,7 @@ void MotorDrive::runLoop() {
 
 
 void MotorDrive::home() {
+    this->setMotorsEnabled(true);
     this->mState = MotorState::home;
     // set start values for homing
     this->homeSpeedSet = false;
@@ -61,7 +66,7 @@ void MotorDrive::stop() {
 
 void MotorDrive::clear() {
     if (this->mState == MotorState::moveActive || this->mState == MotorState::idle) {
-        this->mState = MotorState::moveFinished;
+        this->finishMove();
     }
 }
 
@@ -121,8 +126,23 @@ void MotorDrive::runMotors() {
     if (this->steppers.run()) {
         return;
     } else{
-        this->mState = MotorState::moveFinished;
+        this->finishMove();
     }
+}
+
+
+void MotorDrive::finishMove() {
+    this->mState = MotorState::moveFinished;
+    this->finishedAt = millis();
+}
+
+
+// The enable pins of the drivers are active low. The step counters are kept
+// while the motors are off, so no new homing is needed afterwards.
+void MotorDrive::setMotorsEnabled(bool enabled) {
+    digitalWrite(R_ENABLE_PIN, enabled ? LOW : HIGH);
+    digitalWrite(PHI_ENABLE_PIN, enabled ? LOW : HIGH);
+    this->motorsEnabled = enabled;
 }
 
 
@@ -135,6 +155,7 @@ void MotorDrive::setPosition(const long& r, const long& phi) {
         this->position[0] = r;
     }
     this->position[1] += phi;
+    this->setMotorsEnabled(true);
     this->mState = MotorState::moveActive;
     this->steppers.moveTo(position);
 }

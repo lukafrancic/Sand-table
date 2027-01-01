@@ -1,5 +1,6 @@
 numpy
 pyserial
+spidev; sys_platform == "linux"
 fastapi["standard"]
 
 # for testing

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import stlib as st
-from stlib import patterns
+from stlib import leds, patterns
 from stlib.config import load_config
 from stlib.geometry import ANGLE_STEPS_RAD, RADIUS_STEPS_MM, moves_to_xy
 
@@ -161,10 +161,143 @@ def test_speed_validation():
 
 
 # -------------------------------------------------------------------- API
+# ------------------------------------------------------------------- LEDs
+class _Ball:
+    """Stands in for the motion controller."""
+    def __init__(self, phi_deg=None):
+        self.phi_deg = phi_deg
+        self.tracking = None
+
+    def snapshot(self):
+        if self.phi_deg is None:
+            return {"position": None}
+        return {"position": {"phi_deg": self.phi_deg}}
+
+    def set_position_tracking(self, enabled):
+        self.tracking = enabled
+
+
+def _controller(tmp_path, ball):
+    cfg = load_config(ROOT / "config.toml").leds
+    return leds.LedController(leds.NullStrip(), ball, cfg, tmp_path / "led.json")
+
+
+def test_ws2812_encoding():
+    data = leds.encode_ws2812(np.array([[255, 0, 128]], dtype=np.uint8), "GRB")
+    body = data[1:1 + 9]
+    bits = bin(int.from_bytes(body, "big"))[2:].zfill(72)
+    triples = [bits[i:i + 3] for i in range(0, 72, 3)]
+    value = int("".join("1" if t == "110" else "0" for t in triples), 2)
+    assert set(triples) <= {"100", "110"}
+    assert value == 0x00FF80          # green, red, blue
+
+
+def test_tracking_light_follows_ball_and_offset(tmp_path):
+    ball = _Ball(90)
+    led = _controller(tmp_path, ball)
+    led.update({"mode": "track", "offset": 0, "track_bg": 0})
+    assert ball.tracking is True
+    brightest = lambda: int(led.render(0).sum(axis=1).argmax())
+    assert abs(brightest() - 273 / 4) <= 1
+    led.update({"offset": 90})
+    assert abs(brightest() - 273 / 2) <= 1
+    led.update({"reverse": True})
+    assert min(brightest(), 273 - brightest()) <= 1
+    frame = led.render(0)
+    assert (frame.sum(axis=1) > 0).sum() <= 31   # the rest stays dark
+    led.update({"mode": "palette"})
+    assert ball.tracking is False
+
+
+def test_led_settings_are_saved_and_validated(tmp_path):
+    led = _controller(tmp_path, _Ball())
+    led.update({"mode": "color", "color": "#ff0000"})
+    assert np.allclose(led.render(0)[5], [1, 0, 0])
+    for bad in ({"mode": "disco"}, {"color": "red"}, {"offset": 999},
+                {"nope": 1}, {"brightness": 10, "palette": "x"}):
+        with pytest.raises(ValueError):
+            led.update(bad)
+    assert led.settings["brightness"] == 60      # nothing half applied
+    assert _controller(tmp_path, _Ball()).settings["color"] == "#ff0000"
+
+
+@pytest.mark.parametrize("name", ["desert", "oasis", "auto", "lava", "ocean",
+                                  "rainbow"])
+def test_palettes_render(tmp_path, name):
+    led = _controller(tmp_path, _Ball())
+    led.update({"mode": "palette", "palette": name})
+    frame = led.render(1.0)
+    assert frame.shape == (273, 3) and 0 <= frame.min() and frame.max() <= 1
+
+
+# ------------------------------------------------- position over serial
+def _fake_serial(monkeypatch, reply: bytes):
+    import serial
+
+    class Fake:
+        def __init__(self, *a, **k):
+            self.sent, self.buf, self.in_waiting = [], b"", 0
+
+        def flush(self):
+            pass
+
+        def reset_input_buffer(self):
+            self.buf = b""
+
+        def write(self, data):
+            self.sent.append(data)
+            self.buf += reply
+
+        def read_until(self, expected, size):
+            return self.read(size)
+
+        def read(self, n):
+            out, self.buf = self.buf[:n], self.buf[n:]
+            return out
+
+    monkeypatch.setattr(serial, "Serial", Fake)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    return st.SerialCOM("FAKE")
+
+
+def test_position_is_polled_at_most_twice_a_second(monkeypatch):
+    r, phi = int(100 * RADIUS_STEPS_MM), -26500 // 4
+    reply = (b"ab\x75" + r.to_bytes(4, "big", signed=True)
+             + phi.to_bytes(4, "big", signed=True))
+    com = _fake_serial(monkeypatch, reply)
+    com._poll_position()
+    assert com._serial.sent == []                 # not asked for yet
+    com.set_position_tracking(True)
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    for _ in range(40):                           # 2 s of the 50 ms loop
+        com._poll_position()
+        now[0] += 0.05
+    assert len(com._serial.sent) == 4
+    pos = com.snapshot()["position"]
+    assert pos["r_mm"] == pytest.approx(100, abs=0.1)
+    assert pos["phi_deg"] == pytest.approx(270, abs=0.1)
+
+
+def test_old_firmware_is_not_polled_again(monkeypatch):
+    com = _fake_serial(monkeypatch, b"ab\x70")
+    com.set_position_tracking(True)
+    com._poll_position()
+    com._next_pos_request = 0
+    com._poll_position()
+    assert len(com._serial.sent) == 1
+    assert com.snapshot()["position_supported"] is False
+    assert com.snapshot()["position"] is None
+
+
 @pytest.fixture()
-def client(monkeypatch):
+def client(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     monkeypatch.setenv("SANDTABLE_MODE", "simulator")
+    cfg = tmp_path / "config.toml"          # keep the real LED settings safe
+    cfg.write_text('[leds]\ndriver = "sim"\nsettings_file = %r\n'
+                   % str(tmp_path / "led.json"))
+    monkeypatch.setenv("SANDTABLE_CONFIG", str(cfg))
     sys.path.insert(0, str(ROOT / "web"))
     import main
     with TestClient(main.app) as c:
@@ -199,6 +332,17 @@ def test_api_flow(client):
 def test_shutdown_is_inert_in_simulator(client):
     r = client.post("/api/control", json={"action": "shutdown"}).json()
     assert r["executed"] is False
+
+
+def test_led_api(client):
+    info = client.get("/api/led").json()
+    assert info["count"] == 273 and info["palettes"]
+    r = client.post("/api/led", json={"mode": "track", "offset": 12})
+    assert r.status_code == 200 and r.json()["offset"] == 12
+    assert client.post("/api/led", json={"offset": 500}).status_code == 422
+    status = client.get("/api/status").json()
+    assert status["led"]["mode"] == "track"
+    assert len(status["led"]["frame"]) == 273 * 6
 
 
 def test_index_served(client):

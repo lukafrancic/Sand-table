@@ -101,6 +101,9 @@ class SimulatedCOM:
     def close(self) -> None:
         self.stop_com()
 
+    def set_position_tracking(self, enabled: bool) -> None:
+        pass  # the simulator always knows where the ball is
+
     # ------------------------------------------------------------------
     # Status / simulator-only helpers
     # ------------------------------------------------------------------
@@ -116,6 +119,7 @@ class SimulatedCOM:
                 "moving": self._target is not None,
                 "speed": self._speed_pct,
                 "queue_depth": self._pos_queue.qsize(),
+                "position_supported": True,
                 "position": {
                     "r_mm": round(r_mm, 2),
                     "phi_deg": round(math.degrees(phi) % 360, 2),

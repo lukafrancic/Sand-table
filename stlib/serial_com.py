@@ -1,9 +1,12 @@
 import logging
+import math
 import time
 from queue import Queue
 from enum import Enum, auto
 import threading
 from typing import TypedDict
+
+from .geometry import RADIUS_STEPS_MM
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +26,8 @@ class MsgType(Enum):
     getRBuffSize = b"\x71"
     sendRBuffSize = b"\x72"
     bufferFull = b"\x73"
+    getPos = b"\x74"
+    sendPos = b"\x75"
 
 
 class SerialStates(Enum):
@@ -44,7 +49,10 @@ class SerialCOM:
     BUFF_FULL_TIMEOUT = 1
     MAX_SPEED = 1000 # steps per sec
 
-    def __init__(self, COM: str, baudrate: int = BAUDRATE):
+    POS_INTERVAL = 0.5 # s, how often the position is requested at most
+
+    def __init__(self, COM: str, baudrate: int = BAUDRATE,
+                 phi_steps_per_turn: int = 26500):
         try:
             import serial  # imported here so the simulator works without it
         except ImportError as e:
@@ -74,6 +82,12 @@ class SerialCOM:
         self._cmd_running = False
         self._cmd_homed = False
         self._speed_pct = 100
+        # ball position, only polled while somebody needs it
+        self._phi_steps_per_turn = phi_steps_per_turn
+        self._track_position = False
+        self._position = None          # (r, phi) in steps
+        self._position_supported = None  # None until the firmware answered
+        self._next_pos_request = 0.0
 
 
     def _add_item(self, msg: bytes):
@@ -196,6 +210,7 @@ class SerialCOM:
         while self._event.is_set():
             self._serial_send_postion()
             self._serial_send_msg()
+            self._poll_position()
 
             if self._clear_pos_queue:
                 while not self._pos_queue.empty():
@@ -249,6 +264,58 @@ class SerialCOM:
         self._last_pos_time = time.monotonic()
 
 
+    def set_position_tracking(self, enabled: bool) -> None:
+        """Start or stop asking the table where the ball is."""
+        if enabled and not self._track_position:
+            self._position_supported = None  # try again, may be reflashed
+            self._next_pos_request = 0.0
+        if not enabled:
+            self._position = None
+        self._track_position = enabled
+
+
+    def _poll_position(self) -> None:
+        if not self._track_position or self._position_supported is False:
+            return
+        now = time.monotonic()
+        if now < self._next_pos_request:
+            return
+        self._next_pos_request = now + self.POS_INTERVAL
+
+        # drop anything left over from an earlier, late reply
+        self._serial.reset_input_buffer()
+        self._serial.write(self.HEADER + MsgType.getPos.value)
+        ret = self._serial.read_until(self.HEADER, size=2)
+        msg = self._serial.read(1) if ret == self.HEADER else b""
+
+        if msg == MsgType.sendPos.value:
+            data = self._serial.read(8)
+            if len(data) == 8:
+                self._position = (
+                    int.from_bytes(data[:4], "big", signed=True),
+                    int.from_bytes(data[4:], "big", signed=True))
+                self._position_supported = True
+                return
+        elif msg == MsgType.failedRec.value:
+            log.warning("The Arduino firmware doesn't know getPos, upload "
+                        "the current SandTableArduino sketch")
+            self._position_supported = False
+        self._position = None
+
+
+    def _position_dict(self) -> dict | None:
+        position = self._position
+        if position is None:
+            return None
+        r_mm = position[0] / RADIUS_STEPS_MM
+        turn = self._phi_steps_per_turn
+        phi_deg = (position[1] % turn) / turn * 360
+        phi = math.radians(phi_deg)
+        return {"r_mm": round(r_mm, 2), "phi_deg": round(phi_deg, 2),
+                "x": round(r_mm * math.cos(phi), 2),
+                "y": round(r_mm * math.sin(phi), 2)}
+
+
     def _serial_send_msg(self):
         if self._msg_queue.empty():
             return
@@ -299,7 +366,8 @@ class SerialCOM:
             "moving": None,
             "speed": self._speed_pct,
             "queue_depth": self._pos_queue.qsize(),
-            "position": None,
+            "position": self._position_dict(),
+            "position_supported": self._position_supported,
         }
 
     def info(self) -> str:

@@ -53,6 +53,7 @@ class SerialCOM {
         MessageType peekLastMsg() const;
         MessageType getLastMsg();
         void clearBuffer();
+        void sendPosition(long r, long phi);
 
         mutable bool speedUpdate = false;
 

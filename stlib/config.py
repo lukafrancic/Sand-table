@@ -19,6 +19,7 @@ MODES = ("serial", "simulator", "auto")
 class SerialConfig:
     port: str = "COM10"
     baudrate: int = 115200
+    phi_steps_per_turn: int = 26500
 
 
 @dataclass
@@ -34,11 +35,23 @@ class ServerConfig:
 
 
 @dataclass
+class LedConfig:
+    driver: str = "auto"
+    count: int = 273
+    spi_bus: int = 0
+    spi_device: int = 0
+    color_order: str = "GRB"
+    max_brightness: float = 0.4
+    settings_file: str = "led_settings.json"
+
+
+@dataclass
 class Config:
     mode: str = "serial"
     serial: SerialConfig = field(default_factory=SerialConfig)
     simulator: SimulatorConfig = field(default_factory=SimulatorConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    leds: LedConfig = field(default_factory=LedConfig)
 
 
 def _merge(obj, data: dict, where: str = "") -> None:
@@ -88,5 +101,12 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         raise ValueError(f"Config 'mode' must be one of {MODES}, got '{cfg.mode}'")
     if cfg.simulator.time_scale <= 0:
         raise ValueError("simulator.time_scale must be > 0")
+
+    if cfg.leds.driver not in ("auto", "spi", "sim"):
+        raise ValueError("leds.driver must be 'auto', 'spi' or 'sim'")
+    if sorted(cfg.leds.color_order) != ["B", "G", "R"]:
+        raise ValueError("leds.color_order must be a permutation of RGB")
+    if not 0 <= cfg.leds.max_brightness <= 1:
+        raise ValueError("leds.max_brightness must be between 0 and 1")
 
     return cfg

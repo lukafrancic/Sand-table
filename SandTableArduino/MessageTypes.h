@@ -17,7 +17,9 @@ enum class MessageType: uint8_t {
     failedRec = 0x70, //j
     getRBuffSize = 0x71,
     sendRBuffSize = 0x72,
-    bufferFull = 0x73
+    bufferFull = 0x73,
+    getPos = 0x74,
+    sendPos = 0x75
 };
 
 enum class SerialState: uint8_t {

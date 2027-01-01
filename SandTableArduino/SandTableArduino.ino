@@ -64,6 +64,9 @@ void loop(){
         motObj.clear();
         comObj.clearBuffer();
         break;
+      case MessageType::getPos:
+        comObj.sendPosition(motObj.getRSteps(), motObj.getPhiSteps());
+        break;
       default:
         break;
     }

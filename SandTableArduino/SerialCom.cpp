@@ -72,6 +72,11 @@ void SerialCOM::readMsgLogic() {
             this->writeBuff[3] = this->rBuff.getSize();
             this->sendMsgResponse(MessageType::sendRBuffSize, 4);
             break;
+        case MessageType::getPos:
+            // answered in loop(), which has access to the motors
+            this->lastMsg = static_cast<MessageType>(received);
+            this->curState = SerialState::readHeader;
+            break;
         case MessageType::start:
         case MessageType::stop:
         case MessageType::clear:
@@ -149,6 +154,16 @@ bool SerialCOM::getPosition(long& r, long& phi) {
 float SerialCOM::getSpeed() const {
     this->speedUpdate = false;
     return this->speed;
+}
+
+
+/*Reply to getPos: header, sendPos, r and phi as big endian int32 steps*/
+void SerialCOM::sendPosition(long r, long phi) {
+    for (uint8_t i = 0; i < 4; i++) {
+        this->writeBuff[3 + i] = (uint8_t)(r >> (24 - 8*i));
+        this->writeBuff[7 + i] = (uint8_t)(phi >> (24 - 8*i));
+    }
+    this->sendMsgResponse(MessageType::sendPos, 11);
 }
 
 
