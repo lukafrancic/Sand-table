@@ -215,9 +215,13 @@ def processed_image(req: PatternRequest):
     """The smoothed picture, to help with tuning the settings."""
     pattern = _pattern("photo")
     try:
-        dark = pattern.darkness(pattern.parse(req.params))
+        values = pattern.parse(req.params)
+        dark = pattern.darkness(values)
     except ValueError as e:
         raise HTTPException(422, str(e))
+    if values["style"] == 3:                  # show the brightness regions
+        count = int(values["levels"])
+        dark = image.regions(dark, count) / (count - 1)
     buf = io.BytesIO()
     Image.fromarray((255 * (1 - dark)).astype("uint8")).save(buf, "PNG")
     return Response(buf.getvalue(), media_type="image/png")

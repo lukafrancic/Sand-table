@@ -542,3 +542,29 @@ def test_adaptive_fill_is_denser_where_dark_and_upright():
     end = moves[:, 1].sum() / ANGLE_STEPS_RAD
     assert moves[0, 1] == 0 and abs(end) < 2 * np.pi * 50
 
+
+def test_hatching_fills_dark_regions_and_leaves_light_flat():
+    dark = np.zeros((240, 240))
+    dark[60:180, 30:100] = 1                         # black box on the left
+    xy = image.hatch(dark, 200, 5, 10, 40)
+    assert np.allclose(xy[0], 0)
+    assert np.hypot(*xy.T).max() <= 200
+    assert xy[:, 0].max() < 5                        # nothing right of center
+    assert len(xy) > 20
+
+    blank = image.hatch(np.zeros((240, 240)), 200, 5, 10, 40)
+    assert np.allclose(blank, 0)
+
+    p = patterns.ImagePattern()
+    assert len(p.build(p.parse({"style": 3})).moves()) > 10
+
+
+def test_dark_patch_does_not_move_the_lines_outside():
+    dark = np.zeros((240, 240))
+    dark[100:140, 150:190] = 1                       # small patch, right side
+    plain = image.spaced_spiral(np.zeros((240, 240)), 200, 8, 24)
+    patched = image.spaced_spiral(dark, 200, 8, 24)
+    assert len(patched) > len(plain)
+    far = lambda xy: xy[xy[:, 0] < -5]               # the side without patch
+    assert np.allclose(far(plain), far(patched))
+

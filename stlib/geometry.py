@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 RADIUS_STEPS_MM = 81.82     # steps per mm for the radial axis
-ANGLE_STEPS_RAD = 4169.86   # steps per radian of rotation
+ANGLE_STEPS_RAD = 4179.8   # steps per radian of rotation
 MAX_SPEED_STEPS = 1000      # steps per second at 100 % speed
 
 
